@@ -499,12 +499,42 @@ pub fn run_daemon() {
     let mut in_menu = false;
     let mut in_focus = false;
 
+    let game_dir_str = cfg
+        .game_dir
+        .as_deref()
+        .unwrap_or("<none>");
+    let events_path_str = cfg
+        .game_dir
+        .as_ref()
+        .map(|p| events_log_path(p).display().to_string())
+        .unwrap_or_else(|| "<none>".to_string());
+    let hid_status = crate::hid::find_dualsense_hidraw()
+        .unwrap_or_else(|| "not found".to_string());
+    println!(
+        "[tbod-ds-daemon] started: game_dir={} events_log={} dualsense_hid={}",
+        game_dir_str, events_path_str, hid_status
+    );
+    let _ = std::io::stdout().flush();
+
     // Apply initial triggers on daemon start
     apply_triggers_quiet(&cfg.l2_trigger, &cfg.r2_trigger);
+    let mut last_trigger_refresh = Instant::now();
 
     let mut file_pos: u64 = 0;
 
     while !STOP_REQUESTED.load(Ordering::SeqCst) {
+        if last_trigger_refresh.elapsed() >= Duration::from_millis(2500) {
+            last_trigger_refresh = Instant::now();
+            if in_menu && cfg.haptics.auto_off_in_menus {
+                reset_triggers_quiet();
+            } else {
+                let mut l2 = cfg.l2_trigger;
+                if in_focus {
+                    l2.strength = l2.strength.saturating_add(25).min(100);
+                }
+                apply_triggers_quiet(&l2, &cfg.r2_trigger);
+            }
+        }
         if last_cfg_check.elapsed() >= Duration::from_millis(250) {
             last_cfg_check = Instant::now();
             if let Ok(meta) = fs::metadata(&cfg_path) {

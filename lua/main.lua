@@ -538,16 +538,25 @@ ExecuteWithDelay(4000, function()
             handle_named_event("AnimNotifyState", combined, nil)
         end)
 
-        -- 3. CommonUI button click/hover micro-ticks
-        register_safe_hook("/Script/CommonUI.CommonButtonBase:BP_OnClicked", function()
+        -- 3. CommonUI native C++ button click/focus micro-ticks
+        register_safe_hook("/Script/CommonUI.CommonButtonBase:HandleButtonClicked", function()
             emit_event("ui_click", 0.08)
         end)
 
-        register_safe_hook("/Script/CommonUI.CommonButtonBase:BP_OnHovered", function()
+        register_safe_hook("/Script/CommonUI.CommonButtonBase:HandleFocusReceived", function()
             emit_event("ui_click", 0.08)
         end)
 
-        -- 4. Pause state (auto-relaxes L2/R2 adaptive triggers in menus)
+        -- 4. Engine.Character native C++ movement hooks (jump / land)
+        register_safe_hook("/Script/Engine.Character:Jump", function()
+            emit_event("jump_land", 0.15)
+        end)
+
+        register_safe_hook("/Script/Engine.Character:OnLanded", function()
+            emit_event("jump_land", 0.15)
+        end)
+
+        -- 5. Pause state (auto-relaxes L2/R2 adaptive triggers in menus)
         register_safe_hook("/Script/Engine.PlayerController:SetPaused", function(_self, bPaused)
             local paused = bPaused and bPaused:get()
             emit_event(paused and "menu_open" or "menu_close", 0.05)
