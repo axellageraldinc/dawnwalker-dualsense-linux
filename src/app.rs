@@ -479,37 +479,69 @@ impl eframe::App for TbodApp {
                 });
             });
     }
+
+
 }
 
 impl TbodApp {
-    fn render_remap_row(&mut self, ui: &mut egui::Ui, slot: ButtonId) {
-        let assigned = self.config.assigned_button(slot);
-        ui.horizontal(|ui| {
-            draw_glyph_icon(ui, &self.glyph_textures, assigned.into(), 24.0);
-            ui.label(
-                RichText::new(slot.default_action())
-                    .size(13.5)
-                    .strong()
-                    .color(TEXT_PRIMARY),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::ComboBox::from_id_salt(slot.ue_key_name())
-                    .selected_text(assigned.symbol())
-                    .width(108.0)
+    fn render_callout_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        physical: ButtonId,
+        combo_width: f32,
+        compact: bool,
+    ) {
+        let current_action = self.config.action_for_physical(physical);
+        let customized = current_action != physical;
+
+        let fill = if customized {
+            Color32::from_rgb(0xE8, 0xF2, 0xFF)
+        } else {
+            Color32::from_rgb(0xFF, 0xFF, 0xFF)
+        };
+        let stroke_color = if customized {
+            ACCENT_BLUE
+        } else {
+            Color32::from_rgb(0xD1, 0xD1, 0xD6)
+        };
+
+        let frame = egui::Frame::new()
+            .fill(fill)
+            .stroke(egui::Stroke::new(if customized { 1.5_f32 } else { 1.0_f32 }, stroke_color))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(
+                8,
+                if compact { 4 } else { 6 },
+            ));
+
+        frame.show(ui, |ui| {
+            ui.set_min_width(combo_width);
+            ui.horizontal(|ui| {
+                draw_glyph_icon(ui, &self.glyph_textures, physical.into(), 20.0);
+                ui.add_space(2.0);
+                egui::ComboBox::from_id_salt(("callout", physical.ue_key_name()))
+                    .selected_text(
+                        RichText::new(current_action.default_action())
+                            .size(12.5)
+                            .strong()
+                            .color(if customized { ACCENT_BLUE } else { TEXT_PRIMARY }),
+                    )
+                    .width((combo_width - 36.0).max(110.0))
                     .show_ui(ui, |ui| {
-                        for candidate in ButtonId::ALL {
+                        for action_slot in ButtonId::ALL {
                             ui.horizontal(|ui| {
-                                draw_glyph_icon(ui, &self.glyph_textures, candidate.into(), 18.0);
-                                let label = format!(
-                                    "{} ({})",
-                                    candidate.symbol(),
-                                    candidate.default_action()
+                                draw_glyph_icon(
+                                    ui,
+                                    &self.glyph_textures,
+                                    action_slot.into(),
+                                    16.0,
                                 );
+                                let label = action_slot.default_action();
                                 if ui
-                                    .selectable_label(assigned == candidate, label)
+                                    .selectable_label(current_action == action_slot, label)
                                     .clicked()
                                 {
-                                    self.config.assign_button(slot, candidate);
+                                    self.config.assign_button(action_slot, physical);
                                 }
                             });
                         }
@@ -518,91 +550,295 @@ impl TbodApp {
         });
     }
 
-    fn render_remap_tab(&mut self, ui: &mut egui::Ui) {
-        // Top Shoulders: L1/L2 (left) and R1/R2 (right)
-        ui.columns(2, |cols| {
-            card_frame().show(&mut cols[0], |ui| {
-                ui.label(RichText::new("Left Shoulders").strong().size(13.0).color(TEXT_SECONDARY));
-                ui.add_space(6.0);
-                self.render_remap_row(ui, ButtonId::L1);
-                self.render_remap_row(ui, ButtonId::L2);
-            });
-            card_frame().show(&mut cols[1], |ui| {
-                ui.label(RichText::new("Right Shoulders").strong().size(13.0).color(TEXT_SECONDARY));
-                ui.add_space(6.0);
-                self.render_remap_row(ui, ButtonId::R1);
-                self.render_remap_row(ui, ButtonId::R2);
-            });
+    fn place_callout(&mut self, ui: &mut egui::Ui, x: f32, y: f32, w: f32, phys: ButtonId) {
+        let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, 38.0));
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
+            self.render_callout_row(ui, phys, w - 18.0, false);
         });
+    }
 
-        ui.add_space(10.0);
+    fn render_remap_tab(&mut self, ui: &mut egui::Ui) {
+        let customized_count = self.config.customized_count();
 
-        // Middle: D-Pad Quickslots | DualSense Reference | Face Buttons
-        ui.columns(3, |cols| {
-            card_frame().show(&mut cols[0], |ui| {
-                ui.label(RichText::new("D-Pad Quickslots").strong().size(13.0).color(TEXT_SECONDARY));
-                ui.add_space(6.0);
-                self.render_remap_row(ui, ButtonId::DPadUp);
-                self.render_remap_row(ui, ButtonId::DPadLeft);
-                self.render_remap_row(ui, ButtonId::DPadRight);
-                self.render_remap_row(ui, ButtonId::DPadDown);
-            });
-
-            card_frame().show(&mut cols[1], |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("DualSense").strong().size(16.0).color(TEXT_PRIMARY));
+        card_frame().show(ui, |ui| {
+            // Header bar with title + Default / Custom (N remapped) badge
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("Default Preset • Auto-Swap Enabled")
-                            .size(12.0)
-                            .color(TEXT_SECONDARY),
-                    );
-                    ui.add_space(14.0);
-                    ui.label(
-                        RichText::new("Non-Remappable Axes")
+                        RichText::new("PlayStation 5 DualSense")
                             .strong()
+                            .size(15.0)
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        RichText::new("Click any callout to remap its physical button • Auto-Swap enabled")
                             .size(12.0)
                             .color(TEXT_SECONDARY),
                     );
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        draw_glyph_icon(ui, &self.glyph_textures, GlyphId::LStick, 22.0);
-                        ui.label(RichText::new("L Stick  ->  Movement").size(13.0).color(TEXT_PRIMARY));
-                    });
-                    ui.horizontal(|ui| {
-                        draw_glyph_icon(ui, &self.glyph_textures, GlyphId::RStick, 22.0);
-                        ui.label(RichText::new("R Stick  ->  Camera").size(13.0).color(TEXT_PRIMARY));
-                    });
-                    ui.add_space(6.0);
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (badge_text, badge_fill, badge_stroke, badge_fg) = if customized_count == 0 {
+                        (
+                            "Default".to_string(),
+                            Color32::from_rgb(0xF2, 0xF2, 0xF7),
+                            Color32::from_rgb(0xD1, 0xD1, 0xD6),
+                            TEXT_SECONDARY,
+                        )
+                    } else {
+                        (
+                            format!("Custom ({} remapped)", customized_count),
+                            Color32::from_rgb(0xE8, 0xF2, 0xFF),
+                            ACCENT_BLUE,
+                            ACCENT_BLUE,
+                        )
+                    };
+                    egui::Frame::new()
+                        .fill(badge_fill)
+                        .stroke(egui::Stroke::new(1.0_f32, badge_stroke))
+                        .corner_radius(egui::CornerRadius::same(12))
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(badge_text).size(12.0).strong().color(badge_fg));
+                        });
                 });
             });
 
-            card_frame().show(&mut cols[2], |ui| {
-                ui.label(RichText::new("Face Buttons").strong().size(13.0).color(TEXT_SECONDARY));
-                ui.add_space(6.0);
-                self.render_remap_row(ui, ButtonId::Triangle);
-                self.render_remap_row(ui, ButtonId::Square);
-                self.render_remap_row(ui, ButtonId::Circle);
-                self.render_remap_row(ui, ButtonId::Cross);
-            });
-        });
+            ui.add_space(10.0);
 
-        ui.add_space(10.0);
+            // Interactive DualSense Diagram Canvas
+            let avail_w = ui.available_width().max(760.0);
+            let canvas_h = 460.0;
+            let (canvas_rect, _) =
+                ui.allocate_exact_size(egui::vec2(avail_w, canvas_h), egui::Sense::hover());
 
-        // Bottom: Thumbsticks L3 / R3
-        ui.columns(2, |cols| {
-            card_frame().show(&mut cols[0], |ui| {
-                ui.label(RichText::new("Left Stick Click").strong().size(13.0).color(TEXT_SECONDARY));
-                ui.add_space(6.0);
-                self.render_remap_row(ui, ButtonId::L3);
+            let col_w = 236.0_f32.min((avail_w - 360.0) * 0.5).max(195.0);
+            let ds_w = (avail_w - col_w * 2.0 - 56.0).clamp(270.0, 340.0);
+            let ds_h = ds_w * 0.71;
+            let ds_rect = egui::Rect::from_center_size(
+                egui::pos2(canvas_rect.center().x, canvas_rect.center().y + 6.0),
+                egui::vec2(ds_w, ds_h),
+            );
+
+            // Draw DualSense silhouette & physical buttons
+            draw_dualsense_graphic(ui.painter(), ds_rect);
+
+            let left_x = canvas_rect.left() + 4.0;
+            let right_x = canvas_rect.right() - col_w - 4.0;
+
+            // Normalized anchor helper
+            let anchor = |nx: f32, ny: f32| -> egui::Pos2 {
+                egui::pos2(
+                    ds_rect.left() + ds_rect.width() * nx,
+                    ds_rect.top() + ds_rect.height() * ny,
+                )
+            };
+
+            // Vertical positions for left & right callouts
+            let y_l2 = canvas_rect.top() + 8.0;
+            let y_l1 = y_l2 + 46.0;
+            let y_dpad = y_l1 + 60.0;
+            let y_lstick = canvas_rect.bottom() - 82.0;
+
+            let y_r2 = canvas_rect.top() + 8.0;
+            let y_r1 = y_r2 + 46.0;
+            let y_tri = y_r1 + 54.0;
+            let y_cir = y_tri + 44.0;
+            let y_squ = y_cir + 44.0;
+            let y_cro = y_squ + 44.0;
+            let y_rstick = canvas_rect.bottom() - 82.0;
+
+            // Draw leader lines behind callout panels
+            let painter = ui.painter();
+            let elbow_left = left_x + col_w + 18.0;
+            let elbow_right = right_x - 18.0;
+
+            draw_leader_line(
+                painter,
+                anchor(0.22, 0.07),
+                egui::pos2(left_x + col_w, y_l2 + 18.0),
+                elbow_left,
+                self.config.is_customized(ButtonId::L2),
+            );
+            draw_leader_line(
+                painter,
+                anchor(0.22, 0.14),
+                egui::pos2(left_x + col_w, y_l1 + 18.0),
+                elbow_left,
+                self.config.is_customized(ButtonId::L1),
+            );
+
+            let dpad_customized = [
+                ButtonId::DPadUp,
+                ButtonId::DPadLeft,
+                ButtonId::DPadRight,
+                ButtonId::DPadDown,
+            ]
+            .iter()
+            .any(|&b| self.config.is_customized(b));
+            draw_leader_line(
+                painter,
+                anchor(0.22, 0.38),
+                egui::pos2(left_x + col_w, y_dpad + 76.0),
+                elbow_left,
+                dpad_customized,
+            );
+            draw_leader_line(
+                painter,
+                anchor(0.37, 0.56),
+                egui::pos2(left_x + col_w, y_lstick + 38.0),
+                elbow_left,
+                self.config.is_customized(ButtonId::L3),
+            );
+
+            draw_leader_line(
+                painter,
+                anchor(0.78, 0.07),
+                egui::pos2(right_x, y_r2 + 18.0),
+                elbow_right,
+                self.config.is_customized(ButtonId::R2),
+            );
+            draw_leader_line(
+                painter,
+                anchor(0.78, 0.14),
+                egui::pos2(right_x, y_r1 + 18.0),
+                elbow_right,
+                self.config.is_customized(ButtonId::R1),
+            );
+            draw_leader_line(
+                painter,
+                anchor(0.77, 0.29),
+                egui::pos2(right_x, y_tri + 18.0),
+                elbow_right,
+                self.config.is_customized(ButtonId::Triangle),
+            );
+            draw_leader_line(
+                painter,
+                anchor(0.83, 0.38),
+                egui::pos2(right_x, y_cir + 18.0),
+                elbow_right,
+                self.config.is_customized(ButtonId::Circle),
+            );
+            draw_leader_line(
+                painter,
+                anchor(0.71, 0.38),
+                egui::pos2(right_x, y_squ + 18.0),
+                elbow_right - 8.0,
+                self.config.is_customized(ButtonId::Square),
+            );
+            draw_leader_line(
+                painter,
+                anchor(0.77, 0.47),
+                egui::pos2(right_x, y_cro + 18.0),
+                elbow_right,
+                self.config.is_customized(ButtonId::Cross),
+            );
+            draw_leader_line(
+                painter,
+                anchor(0.63, 0.56),
+                egui::pos2(right_x, y_rstick + 38.0),
+                elbow_right,
+                self.config.is_customized(ButtonId::R3),
+            );
+
+            // Place interactive callout panels
+            // Top-Left: L2, L1
+            self.place_callout(ui, left_x, y_l2, col_w, ButtonId::L2);
+            self.place_callout(ui, left_x, y_l1, col_w, ButtonId::L1);
+
+            // Middle-Left: D-Pad 4-row stacked group
+            let dpad_rect =
+                egui::Rect::from_min_size(egui::pos2(left_x, y_dpad), egui::vec2(col_w, 165.0));
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(dpad_rect), |ui| {
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(0xF9, 0xF9, 0xFB))
+                    .stroke(egui::Stroke::new(
+                        if dpad_customized { 1.5_f32 } else { 1.0_f32 },
+                        if dpad_customized {
+                            ACCENT_BLUE
+                        } else {
+                            Color32::from_rgb(0xD1, 0xD1, 0xD6)
+                        },
+                    ))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(6))
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            self.render_callout_row(ui, ButtonId::DPadUp, col_w - 30.0, true);
+                            ui.add_space(3.0);
+                            self.render_callout_row(ui, ButtonId::DPadLeft, col_w - 30.0, true);
+                            ui.add_space(3.0);
+                            self.render_callout_row(ui, ButtonId::DPadRight, col_w - 30.0, true);
+                            ui.add_space(3.0);
+                            self.render_callout_row(ui, ButtonId::DPadDown, col_w - 30.0, true);
+                        });
+                    });
             });
-            card_frame().show(&mut cols[1], |ui| {
-                ui.label(RichText::new("Right Stick Click").strong().size(13.0).color(TEXT_SECONDARY));
-                ui.add_space(6.0);
-                self.render_remap_row(ui, ButtonId::R3);
+
+            // Bottom-Left: L Stick (static) + L3 (interactive)
+            let lstick_rect =
+                egui::Rect::from_min_size(egui::pos2(left_x, y_lstick), egui::vec2(col_w, 78.0));
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(lstick_rect), |ui| {
+                ui.vertical(|ui| {
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(0xF2, 0xF2, 0xF7))
+                        .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(0xE5, 0xE5, 0xEA)))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(8, 5))
+                        .show(ui, |ui| {
+                            ui.set_min_width(col_w - 18.0);
+                            ui.horizontal(|ui| {
+                                draw_glyph_icon(ui, &self.glyph_textures, GlyphId::LStick, 18.0);
+                                ui.label(
+                                    RichText::new("Movement")
+                                        .size(12.0)
+                                        .color(TEXT_SECONDARY),
+                                );
+                            });
+                        });
+                    ui.add_space(4.0);
+                    self.render_callout_row(ui, ButtonId::L3, col_w - 18.0, true);
+                });
+            });
+
+            // Top-Right: R2, R1
+            self.place_callout(ui, right_x, y_r2, col_w, ButtonId::R2);
+            self.place_callout(ui, right_x, y_r1, col_w, ButtonId::R1);
+
+            // Middle-Right: Face Buttons
+            self.place_callout(ui, right_x, y_tri, col_w, ButtonId::Triangle);
+            self.place_callout(ui, right_x, y_cir, col_w, ButtonId::Circle);
+            self.place_callout(ui, right_x, y_squ, col_w, ButtonId::Square);
+            self.place_callout(ui, right_x, y_cro, col_w, ButtonId::Cross);
+
+            // Bottom-Right: R Stick (static) + R3 (interactive)
+            let rstick_rect =
+                egui::Rect::from_min_size(egui::pos2(right_x, y_rstick), egui::vec2(col_w, 78.0));
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rstick_rect), |ui| {
+                ui.vertical(|ui| {
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(0xF2, 0xF2, 0xF7))
+                        .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(0xE5, 0xE5, 0xEA)))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(8, 5))
+                        .show(ui, |ui| {
+                            ui.set_min_width(col_w - 18.0);
+                            ui.horizontal(|ui| {
+                                draw_glyph_icon(ui, &self.glyph_textures, GlyphId::RStick, 18.0);
+                                ui.label(
+                                    RichText::new("Camera")
+                                        .size(12.0)
+                                        .color(TEXT_SECONDARY),
+                                );
+                            });
+                        });
+                    ui.add_space(4.0);
+                    self.render_callout_row(ui, ButtonId::R3, col_w - 18.0, true);
+                });
             });
         });
     }
+
+
 
     fn render_trigger_card(ui: &mut egui::Ui, title: &str, subtitle: &str, cfg: &mut TriggerConfig) {
         card_frame().show(ui, |ui| {
@@ -633,6 +869,8 @@ impl TbodApp {
             });
         });
     }
+
+
 
     fn render_triggers_tab(&mut self, ui: &mut egui::Ui) {
         ui.columns(2, |cols| {
@@ -702,6 +940,8 @@ impl TbodApp {
         });
     }
 
+
+
     fn render_steam_launch_panel(&mut self, ui: &mut egui::Ui) {
         let env_snippet = "WINEDLLOVERRIDES=\"dwmapi=n,b\"";
         let wrap_snippet = "tbod-ds-wrap";
@@ -754,4 +994,219 @@ impl TbodApp {
             });
         });
     }
+
+
+}
+
+fn draw_leader_line(
+    painter: &egui::Painter,
+    from: egui::Pos2,
+    to: egui::Pos2,
+    elbow_x: f32,
+    customized: bool,
+) {
+    let color = if customized {
+        ACCENT_BLUE
+    } else {
+        Color32::from_rgb(0xAE, 0xAE, 0xB2)
+    };
+    let stroke = egui::Stroke::new(1.5_f32, color);
+    let mid = egui::pos2(elbow_x, to.y);
+    painter.line_segment([from, mid], stroke);
+    painter.line_segment([mid, to], stroke);
+    painter.circle_filled(from, 3.5, color);
+}
+
+fn draw_dualsense_graphic(painter: &egui::Painter, ds_rect: egui::Rect) {
+    let p = |nx: f32, ny: f32| -> egui::Pos2 {
+        egui::pos2(
+            ds_rect.left() + ds_rect.width() * nx,
+            ds_rect.top() + ds_rect.height() * ny,
+        )
+    };
+
+    let line_color = Color32::from_rgb(0x2C, 0x2C, 0x2E);
+    let body_fill = Color32::from_rgb(0xF2, 0xF2, 0xF7);
+    let accent_fill = Color32::from_rgb(0xE5, 0xE5, 0xEA);
+    let stroke_main = egui::Stroke::new(1.8_f32, line_color);
+    let stroke_thin = egui::Stroke::new(1.2_f32, line_color);
+
+    // L2 / R2 triggers (top-most)
+    let l2_rect = egui::Rect::from_min_max(p(0.17, 0.04), p(0.28, 0.11));
+    let r2_rect = egui::Rect::from_min_max(p(0.72, 0.04), p(0.83, 0.11));
+    painter.rect(l2_rect, 5.0, accent_fill, stroke_thin, egui::StrokeKind::Outside);
+    painter.rect(r2_rect, 5.0, accent_fill, stroke_thin, egui::StrokeKind::Outside);
+
+    // L1 / R1 bumpers
+    let l1_rect = egui::Rect::from_min_max(p(0.15, 0.11), p(0.30, 0.17));
+    let r1_rect = egui::Rect::from_min_max(p(0.70, 0.11), p(0.85, 0.17));
+    painter.rect(l1_rect, 6.0, accent_fill, stroke_thin, egui::StrokeKind::Outside);
+    painter.rect(r1_rect, 6.0, accent_fill, stroke_thin, egui::StrokeKind::Outside);
+
+    // Main PS5 DualSense body silhouette
+    let body_pts = vec![
+        p(0.16, 0.17),
+        p(0.32, 0.15),
+        p(0.68, 0.15),
+        p(0.84, 0.17),
+        p(0.91, 0.25),
+        p(0.95, 0.45),
+        p(0.94, 0.72),
+        p(0.88, 0.90),
+        p(0.80, 0.93),
+        p(0.73, 0.85),
+        p(0.68, 0.68),
+        p(0.58, 0.64),
+        p(0.42, 0.64),
+        p(0.32, 0.68),
+        p(0.27, 0.85),
+        p(0.20, 0.93),
+        p(0.12, 0.90),
+        p(0.06, 0.72),
+        p(0.05, 0.45),
+        p(0.09, 0.25),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        body_pts.clone(),
+        body_fill,
+        egui::Stroke::NONE,
+    ));
+    painter.add(egui::Shape::closed_line(body_pts, stroke_main));
+
+    // DualSense two-tone grip seam lines
+    painter.line_segment(
+        [p(0.28, 0.56), p(0.16, 0.88)],
+        egui::Stroke::new(1.0_f32, Color32::from_rgb(0xC7, 0xC7, 0xCC)),
+    );
+    painter.line_segment(
+        [p(0.72, 0.56), p(0.84, 0.88)],
+        egui::Stroke::new(1.0_f32, Color32::from_rgb(0xC7, 0xC7, 0xCC)),
+    );
+
+    // Wide trapezoidal touchpad
+    let tp_pts = vec![
+        p(0.33, 0.16),
+        p(0.67, 0.16),
+        p(0.64, 0.41),
+        p(0.36, 0.41),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        tp_pts.clone(),
+        Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        stroke_thin,
+    ));
+    // Touchpad lightbar edge accent
+    let lb_color = Color32::from_rgba_unmultiplied(0x00, 0x7A, 0xFF, 115);
+    painter.line_segment([p(0.335, 0.17), p(0.362, 0.40)], egui::Stroke::new(2.0_f32, lb_color));
+    painter.line_segment([p(0.665, 0.17), p(0.638, 0.40)], egui::Stroke::new(2.0_f32, lb_color));
+
+    // Create & Options pills
+    painter.rect(
+        egui::Rect::from_center_size(p(0.295, 0.23), egui::vec2(ds_rect.width() * 0.022, ds_rect.height() * 0.055)),
+        3.0,
+        accent_fill,
+        stroke_thin,
+        egui::StrokeKind::Outside,
+    );
+    painter.rect(
+        egui::Rect::from_center_size(p(0.705, 0.23), egui::vec2(ds_rect.width() * 0.022, ds_rect.height() * 0.055)),
+        3.0,
+        accent_fill,
+        stroke_thin,
+        egui::StrokeKind::Outside,
+    );
+
+    // 4-way D-Pad (left)
+    let d_cx = 0.22;
+    let d_cy = 0.38;
+    let d_arm = 0.055;
+    let d_w = 0.032;
+    // Up, Down, Left, Right segments
+    painter.rect(
+        egui::Rect::from_center_size(p(d_cx, d_cy - d_arm * 0.65), egui::vec2(ds_rect.width() * d_w, ds_rect.height() * d_arm)),
+        3.0,
+        accent_fill,
+        stroke_thin,
+        egui::StrokeKind::Outside,
+    );
+    painter.rect(
+        egui::Rect::from_center_size(p(d_cx, d_cy + d_arm * 0.65), egui::vec2(ds_rect.width() * d_w, ds_rect.height() * d_arm)),
+        3.0,
+        accent_fill,
+        stroke_thin,
+        egui::StrokeKind::Outside,
+    );
+    painter.rect(
+        egui::Rect::from_center_size(p(d_cx - d_arm * 0.50, d_cy), egui::vec2(ds_rect.width() * d_arm * 0.8, ds_rect.height() * d_w * 1.2)),
+        3.0,
+        accent_fill,
+        stroke_thin,
+        egui::StrokeKind::Outside,
+    );
+    painter.rect(
+        egui::Rect::from_center_size(p(d_cx + d_arm * 0.50, d_cy), egui::vec2(ds_rect.width() * d_arm * 0.8, ds_rect.height() * d_w * 1.2)),
+        3.0,
+        accent_fill,
+        stroke_thin,
+        egui::StrokeKind::Outside,
+    );
+
+    // 4 circular face buttons (right)
+    let fb_r = ds_rect.width() * 0.028;
+    let draw_face_btn = |nx: f32, ny: f32| {
+        let c = p(nx, ny);
+        painter.circle(c, fb_r, Color32::WHITE, stroke_thin);
+        c
+    };
+    // Triangle
+    let c_tri = draw_face_btn(0.77, 0.29);
+    let r_s = fb_r * 0.48;
+    painter.add(egui::Shape::closed_line(
+        vec![
+            egui::pos2(c_tri.x, c_tri.y - r_s),
+            egui::pos2(c_tri.x - r_s * 0.9, c_tri.y + r_s * 0.7),
+            egui::pos2(c_tri.x + r_s * 0.9, c_tri.y + r_s * 0.7),
+        ],
+        stroke_thin,
+    ));
+    // Circle
+    let c_cir = draw_face_btn(0.83, 0.38);
+    painter.circle_stroke(c_cir, r_s * 0.9, stroke_thin);
+    // Square
+    let c_squ = draw_face_btn(0.71, 0.38);
+    painter.rect_stroke(
+        egui::Rect::from_center_size(c_squ, egui::vec2(r_s * 1.6, r_s * 1.6)),
+        1.0,
+        stroke_thin,
+        egui::StrokeKind::Outside,
+    );
+    // Cross
+    let c_cro = draw_face_btn(0.77, 0.47);
+    painter.line_segment(
+        [egui::pos2(c_cro.x - r_s * 0.8, c_cro.y - r_s * 0.8), egui::pos2(c_cro.x + r_s * 0.8, c_cro.y + r_s * 0.8)],
+        stroke_thin,
+    );
+    painter.line_segment(
+        [egui::pos2(c_cro.x + r_s * 0.8, c_cro.y - r_s * 0.8), egui::pos2(c_cro.x - r_s * 0.8, c_cro.y + r_s * 0.8)],
+        stroke_thin,
+    );
+
+    // Symmetrical bottom analog sticks
+    let stick_outer_r = ds_rect.width() * 0.068;
+    let stick_inner_r = ds_rect.width() * 0.046;
+    for sx in [0.37, 0.63] {
+        let sc = p(sx, 0.56);
+        painter.circle(sc, stick_outer_r, accent_fill, stroke_thin);
+        painter.circle(sc, stick_inner_r, Color32::from_rgb(0xD1, 0xD1, 0xD6), stroke_thin);
+    }
+
+    // PS Home logo + Mute pill
+    painter.circle(p(0.50, 0.54), ds_rect.width() * 0.025, Color32::WHITE, stroke_thin);
+    painter.rect(
+        egui::Rect::from_center_size(p(0.50, 0.61), egui::vec2(ds_rect.width() * 0.04, ds_rect.height() * 0.018)),
+        2.0,
+        accent_fill,
+        stroke_thin,
+        egui::StrokeKind::Outside,
+    );
 }

@@ -62,6 +62,7 @@ impl ButtonId {
         Self::ALL.iter().copied().find(|b| b.ue_key_name() == name)
     }
 
+    #[allow(dead_code)]
     pub fn symbol(&self) -> &'static str {
         match self {
             ButtonId::L1 => "L1",
@@ -169,6 +170,26 @@ impl AppConfig {
             .get(slot.ue_key_name())
             .and_then(|s| ButtonId::from_ue_key_name(s))
             .unwrap_or(slot)
+    }
+
+    /// Returns the action slot currently bound to the given physical DualSense button.
+    pub fn action_for_physical(&self, physical: ButtonId) -> ButtonId {
+        ButtonId::ALL
+            .iter()
+            .copied()
+            .find(|&slot| self.assigned_button(slot) == physical)
+            .unwrap_or(physical)
+    }
+
+    pub fn is_customized(&self, physical: ButtonId) -> bool {
+        self.action_for_physical(physical) != physical
+    }
+
+    pub fn customized_count(&self) -> usize {
+        ButtonId::ALL
+            .iter()
+            .filter(|&&phys| self.is_customized(phys))
+            .count()
     }
 
     /// Assigns `new_button` to `action_slot`. If `new_button` is already bound
@@ -323,5 +344,23 @@ mod tests {
         let json = serde_json::to_string_pretty(&cfg).unwrap();
         let parsed: AppConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(cfg, parsed);
+    }
+
+    #[test]
+    fn physical_button_lookup_and_customized_count() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.customized_count(), 0);
+        assert_eq!(cfg.action_for_physical(ButtonId::Square), ButtonId::Square);
+
+        // Bind Attack (R1) to physical Square -> Interact (Square) auto-swaps to R1
+        cfg.assign_button(ButtonId::R1, ButtonId::Square);
+        assert_eq!(cfg.action_for_physical(ButtonId::Square), ButtonId::R1);
+        assert_eq!(cfg.action_for_physical(ButtonId::R1), ButtonId::Square);
+        assert!(cfg.is_customized(ButtonId::Square));
+        assert!(cfg.is_customized(ButtonId::R1));
+        assert_eq!(cfg.customized_count(), 2);
+
+        cfg.reset_to_default();
+        assert_eq!(cfg.customized_count(), 0);
     }
 }
