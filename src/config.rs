@@ -141,6 +141,57 @@ pub struct AppConfig {
     pub l2_trigger: TriggerConfig,
     pub r2_trigger: TriggerConfig,
     pub game_dir: Option<String>,
+    #[serde(default)]
+    pub haptics: HapticsConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HapticEventSetting {
+    pub enabled: bool,
+    pub strength: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HapticsConfig {
+    pub enabled: bool,
+    pub master_strength: u8,
+    pub auto_off_in_menus: bool,
+    pub events: BTreeMap<String, HapticEventSetting>,
+}
+
+impl Default for HapticsConfig {
+    fn default() -> Self {
+        let mut events = BTreeMap::new();
+        for ev in crate::haptics::HapticEvent::ALL {
+            events.insert(
+                ev.id().to_string(),
+                HapticEventSetting {
+                    enabled: true,
+                    strength: ev.default_strength(),
+                },
+            );
+        }
+        Self {
+            enabled: true,
+            master_strength: 85,
+            auto_off_in_menus: true,
+            events,
+        }
+    }
+}
+
+impl HapticsConfig {
+    pub fn setting_for(&self, ev: crate::haptics::HapticEvent) -> HapticEventSetting {
+        self.events.get(ev.id()).copied().unwrap_or(HapticEventSetting {
+            enabled: true,
+            strength: ev.default_strength(),
+        })
+    }
+
+    pub fn set_event(&mut self, ev: crate::haptics::HapticEvent, setting: HapticEventSetting) {
+        self.events.insert(ev.id().to_string(), setting);
+    }
 }
 
 impl Default for AppConfig {
@@ -160,6 +211,7 @@ impl Default for AppConfig {
                 strength: 45,
             },
             game_dir: crate::installer::auto_detect_game_dir(),
+            haptics: HapticsConfig::default(),
         }
     }
 }

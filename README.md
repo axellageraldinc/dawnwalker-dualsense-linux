@@ -59,3 +59,12 @@ cargo build --release
 ## License
 
 MIT
+
+## Phase 2: Event-Driven DualSense Haptics & Context-Aware Triggers
+
+- **Daemon mode (`tbod-ds-configurer --daemon`)**: Tails `Mods/TbodDsConfigurer/events.log` (5 ms poll, truncation-safe), reloads `~/.config/tbod-ds-configurer/config.json` on mtime change, synthesizes 13 distinct 48 kHz 4-channel (`FL=0, FR=0, RL/RR`) haptic waveforms mixed via `pw-cat` to the DualSense `Direct` PipeWire sink, and dynamically adjusts L2/R2 adaptive triggers on `menu_open`/`menu_close` and `focus_enter`/`focus_exit`.
+- **UE4SS Lua Event Bridge (`lua/main.lua`)**: Hooks Wwise `PostAkEvent`/`PostEvent` and UE5 gameplay UFunctions with `pcall` guards and per-event cooldowns.
+- **Steam Launch Options**:
+  ```bash
+  WINEDLLOVERRIDES="dwmapi=n,b" PROTON_USE_PIPEWIRE=0 game-performance tbod-ds-wrap %command%
+  ```

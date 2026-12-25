@@ -1,4 +1,5 @@
 use crate::config::{AppConfig, ButtonId, TriggerConfig, TriggerPreset};
+use crate::haptics::{HapticEvent, HapticMixer};
 use crate::hid::{build_trigger_report, send_trigger_report};
 use crate::installer::install_or_update_mod;
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
@@ -26,6 +27,7 @@ pub struct TbodApp {
     active_tab: ActiveTab,
     status_message: Option<(String, bool)>, // (text, is_error)
     glyph_textures: HashMap<GlyphId, egui::TextureHandle>,
+    mixer: HapticMixer,
 }
 
 impl TbodApp {
@@ -34,12 +36,14 @@ impl TbodApp {
         let config = AppConfig::load_from_disk();
         let game_dir_input = config.game_dir.clone().unwrap_or_default();
         let glyph_textures = load_steam_glyphs(&cc.egui_ctx);
+        let mixer = HapticMixer::start();
         Self {
             config,
             game_dir_input,
             active_tab: ActiveTab::Remap,
             status_message: None,
             glyph_textures,
+            mixer,
         }
     }
 
@@ -55,6 +59,14 @@ impl TbodApp {
     fn set_status(&mut self, msg: String, is_error: bool) {
         self.status_message = Some((msg, is_error));
     }
+}
+
+fn is_daemon_running() -> bool {
+    std::process::Command::new("pgrep")
+        .args(["-f", "tbod-ds-configurer --daemon"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 fn apply_apple_light_theme(ctx: &egui::Context) {
@@ -930,13 +942,103 @@ impl TbodApp {
         ui.add_space(10.0);
 
         card_frame().show(ui, |ui| {
-            ui.label(RichText::new("Haptics (Coming Next)").strong().size(15.0).color(TEXT_PRIMARY));
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Haptics Master")
+                        .strong()
+                        .size(15.0)
+                        .color(TEXT_PRIMARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let daemon_running = is_daemon_running();
+                    let (badge_text, badge_color) = if daemon_running {
+                        ("Daemon Active", Color32::from_rgb(34, 139, 34))
+                    } else {
+                        ("Daemon Idle (launch via tbod-ds-wrap)", TEXT_SECONDARY)
+                    };
+                    ui.label(RichText::new(badge_text).size(12.0).color(badge_color));
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.config.haptics.enabled, "Enable Haptics");
+                ui.add_space(16.0);
+                ui.checkbox(
+                    &mut self.config.haptics.auto_off_in_menus,
+                    "Auto-Off Triggers in Menus",
+                );
+            });
             ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Master Strength")
+                        .size(13.0)
+                        .color(TEXT_PRIMARY),
+                );
+                let mut master = self.config.haptics.master_strength as u32;
+                if ui
+                    .add(egui::Slider::new(&mut master, 0..=100).suffix("%"))
+                    .changed()
+                {
+                    self.config.haptics.master_strength = master as u8;
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+
+        card_frame().show(ui, |ui| {
             ui.label(
-                RichText::new("Status: Audio-haptics preserved via report flag 0x0C. Event-driven DualSense haptics (combat hits, parry, shadowstep cues) will be expanded here next.")
-                    .size(12.5)
-                    .color(TEXT_SECONDARY),
+                RichText::new("Haptic Events (48 kHz Direct PipeWire)")
+                    .strong()
+                    .size(15.0)
+                    .color(TEXT_PRIMARY),
             );
+            ui.add_space(6.0);
+
+            egui::Grid::new("haptic_events_grid")
+                .num_columns(5)
+                .spacing([12.0, 6.0])
+                .striped(true)
+                .show(ui, |ui| {
+                    for ev in HapticEvent::ALL {
+                        let mut setting = self.config.haptics.setting_for(ev);
+                        let mut changed = false;
+
+                        if ui.checkbox(&mut setting.enabled, ev.label()).changed() {
+                            changed = true;
+                        }
+                        ui.label(
+                            RichText::new(ev.description())
+                                .size(12.0)
+                                .color(TEXT_SECONDARY),
+                        );
+
+                        let mut s = setting.strength as u32;
+                        if ui
+                            .add(egui::Slider::new(&mut s, 0..=100).suffix("%"))
+                            .changed()
+                        {
+                            setting.strength = s as u8;
+                            changed = true;
+                        }
+
+                        if changed {
+                            self.config.haptics.set_event(ev, setting);
+                        }
+
+                        if ui.button("Test").clicked() {
+                            let strength = (self.config.haptics.master_strength as f32 / 100.0)
+                                * (setting.strength as f32 / 100.0);
+                            self.mixer.trigger(ev, strength);
+                            self.set_status(
+                                format!("Triggered {} haptic waveform", ev.label()),
+                                false,
+                            );
+                        }
+                        ui.end_row();
+                    }
+                });
         });
     }
 

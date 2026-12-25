@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+BIN="${TBOD_DS_BIN:-$(command -v tbod-ds-configurer || echo "/home/axell/Projects/tbod-ds-configurer/target/release/tbod-ds-configurer")}"
+DAEMON_LOG="/tmp/tbod-ds-daemon.log"
+DAEMON_PID=""
+
+cleanup() {
+    if [[ -n "$DAEMON_PID" ]] && kill -0 "$DAEMON_PID" 2>/dev/null; then
+        kill -TERM "$DAEMON_PID" 2>/dev/null || true
+        wait "$DAEMON_PID" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT INT TERM
+
+if [[ -x "$BIN" ]]; then
+    "$BIN" --daemon >"$DAEMON_LOG" 2>&1 &
+    DAEMON_PID=$!
+fi
+
+"$@"
