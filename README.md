@@ -51,6 +51,10 @@ cargo build --release
 1. Open `<GameDir>/Dawnwalker/Binaries/Win64/ue4ss/Mods/mods.txt` and set `TbodDsConfigurer : 0` (or remove the line).
 2. Optionally delete `<GameDir>/Dawnwalker/Binaries/Win64/ue4ss/Mods/TbodDsConfigurer/` and `~/.config/tbod-ds-configurer/`.
 
+## Credits
+
+- PlayStation 5 / DualSense button and stick icons from [Kenney Input Prompts](https://kenney.nl/assets/input-prompts) (CC0 1.0 Universal).
+
 ## License
 
 MIT
