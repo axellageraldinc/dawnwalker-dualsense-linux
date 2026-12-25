@@ -1,8 +1,26 @@
--- TbodDsConfigurer: Arbitrary DualSense button remapper for The Blood of Dawnwalker
--- Reads remap rules from Mods/TbodDsConfigurer/config.json and applies them
--- via UE5 EnhancedInputUserSettings without periodic polling.
+-- TbodDsConfigurer: Arbitrary DualSense button remapper + Event-Driven DualSense Haptics bridge
+-- Reads remap rules from TbodDsConfigurer/config.json and applies them via UE 5.5
+-- RebelEnhancedInputUserSettings / RebelKeyProfile (plain Lua tables only for nested structs).
+-- Emits generic gameplay & Wwise sound events to TbodDsConfigurer/events.log for the Rust daemon.
 
 local MOD_NAME = "[TbodDsConfigurer]"
+
+-- Resolve our exact mod folder (parent of Scripts/main.lua) so paths work regardless of CWD
+local function resolve_mod_dir()
+    local ok, src = pcall(function() return debug.getinfo(1, "S").source end)
+    if ok and type(src) == "string" then
+        local path = src:gsub("^@", "")
+        local dir = path:match("^(.*)[/\\]Scripts[/\\][^/\\]+$")
+        if dir and #dir > 0 then
+            return dir .. "/"
+        end
+    end
+    return "ue4ss/Mods/TbodDsConfigurer/"
+end
+
+local MOD_DIR = resolve_mod_dir()
+local CONFIG_PATH = MOD_DIR .. "config.json"
+local EVENTS_LOG_PATH = MOD_DIR .. "events.log"
 
 -- Minimal dependency-free JSON parser for config.json
 local function parse_json(str)
@@ -141,10 +159,29 @@ local function parse_json(str)
     return parse_value()
 end
 
+local function to_name_str(val)
+    if type(val) == "string" then
+        return val
+    end
+    local ok, s = pcall(function() return val:ToString() end)
+    if ok and type(s) == "string" then
+        return s
+    end
+    local ok2, inner = pcall(function() return val:get() end)
+    if ok2 and inner then
+        local ok3, s2 = pcall(function() return inner:ToString() end)
+        if ok3 and type(s2) == "string" then
+            return s2
+        end
+    end
+    return tostring(val)
+end
+
 local function load_remap_config()
     local candidates = {
-        "Mods/TbodDsConfigurer/config.json",
+        CONFIG_PATH,
         "ue4ss/Mods/TbodDsConfigurer/config.json",
+        "Mods/TbodDsConfigurer/config.json",
     }
     for _, path in ipairs(candidates) do
         local f = io.open(path, "r")
@@ -160,111 +197,157 @@ local function load_remap_config()
     return nil
 end
 
+-- ============================================================================
+-- Part 1: Arbitrary DualSense Button Remapper (Verified UE 5.5 API)
+-- ============================================================================
+
+local remaps_applied = false
+
 local function apply_remaps()
+    if remaps_applied then return end
+
     local remap = load_remap_config()
     if not remap then
-        print(MOD_NAME .. " No config.json remap found; skipping.\n")
+        print(MOD_NAME .. " No config.json remap found at " .. CONFIG_PATH .. "\n")
         return
     end
 
-    local pc = FindFirstOf("PlayerController")
-    if not pc or not pc:IsValid() then
-        return
-    end
-
-    local lp = pc.Player
-    if not lp or not lp:IsValid() then
-        return
-    end
-
-    local sub = lp:GetSubsystemByClass(
-        StaticFindObject("/Script/EnhancedInput.EnhancedInputLocalPlayerSubsystem")
-    )
-    if not sub or not sub:IsValid() then
-        return
-    end
-
-    local us = sub:GetUserSettings()
-    if not us or not us:IsValid() then
-        return
-    end
-
-    local prof = us:GetCurrentKeyProfile()
-    if not prof or not prof:IsValid() then
-        return
-    end
-
-    local profile_tag_str = "InputUserSettings.Profiles.Default"
-    if prof.ProfileId and prof.ProfileId.TagName then
-        profile_tag_str = prof.ProfileId.TagName:ToString()
-    end
-
-    -- 1. Snapshot all mapping names for every source button BEFORE calling MapPlayerKey,
-    --    so arbitrary cycles / multi-way swaps never overwrite each other.
-    local snapshots = {}
-    local active_count = 0
+    local active_rules = {}
     for src_key, dst_key in pairs(remap) do
         if src_key ~= dst_key then
-            local out_names = {}
-            prof:GetMappingNamesForKey({ KeyName = FName(src_key) }, out_names)
-            local names = {}
-            for _, name in ipairs(out_names) do
-                names[#names + 1] = name:ToString()
-            end
-            snapshots[#snapshots + 1] = {
-                src = src_key,
-                dst = dst_key,
-                names = names,
-            }
-            active_count = active_count + 1
+            active_rules[#active_rules + 1] = { src = src_key, dst = dst_key }
         end
     end
-
-    if active_count == 0 then
+    if #active_rules == 0 then
+        print(MOD_NAME .. " All buttons at Default Preset; no remap needed.\n")
+        remaps_applied = true
         return
     end
 
-    -- 2. Apply all remaps using plain Lua tables only for nested structs.
-    local err_out = {}
-    for _, entry in ipairs(snapshots) do
-        for _, mapping_name in ipairs(entry.names) do
-            us:MapPlayerKey({
-                MappingName = FName(mapping_name),
-                Slot = 0,
-                NewKey = { KeyName = FName(entry.dst) },
-                ProfileId = { TagName = FName(profile_tag_str) },
-            }, err_out)
-        end
+    local ok_us, all_us = pcall(FindAllOf, "EnhancedInputUserSettings")
+    if not ok_us or not all_us or #all_us == 0 then
+        print(MOD_NAME .. " No EnhancedInputUserSettings found yet\n")
+        return
     end
 
-    -- 3. Persist and rebuild control mappings once.
-    us:ApplySettings()
-    sub:RequestRebuildControlMappings(false, 1)
-    print(string.format("%s Applied %d button remap(s).\n", MOD_NAME, active_count))
+    local ok_p, all_profiles = pcall(FindAllOf, "EnhancedPlayerMappableKeyProfile")
+    if not ok_p or not all_profiles or #all_profiles == 0 then
+        print(MOD_NAME .. " No EnhancedPlayerMappableKeyProfile found yet\n")
+        return
+    end
+
+    for _, us in ipairs(all_us) do
+        if us:IsValid() then
+            for _, prof in ipairs(all_profiles) do
+                if prof:IsValid() then
+                    -- 1. Snapshot ALL mapping names for every source button BEFORE calling MapPlayerKey,
+                    --    so arbitrary cycles / multi-way swaps never overwrite each other.
+                    local snapshots = {}
+                    local total_mappings = 0
+                    for _, rule in ipairs(active_rules) do
+                        local out_names = {}
+                        pcall(function()
+                            prof:GetMappingNamesForKey({ KeyName = FName(rule.src) }, out_names)
+                        end)
+                        local names = {}
+                        if type(out_names) == "table" then
+                            for i = 1, #out_names do
+                                names[#names + 1] = to_name_str(out_names[i])
+                            end
+                        end
+                        if #names > 0 then
+                            snapshots[#snapshots + 1] = {
+                                src = rule.src,
+                                dst = rule.dst,
+                                names = names,
+                            }
+                            total_mappings = total_mappings + #names
+                        end
+                    end
+
+                    if total_mappings > 0 then
+                        -- Extract FGameplayTag.TagName as a plain Lua table
+                        local profile_tag_table = nil
+                        local ok_tag, tag_str = pcall(function()
+                            return prof.ProfileIdentifier.TagName:ToString()
+                        end)
+                        if ok_tag and type(tag_str) == "string" and #tag_str > 0 and tag_str ~= "None" then
+                            profile_tag_table = { TagName = FName(tag_str) }
+                        end
+
+                        -- 2. Apply all remaps using plain Lua tables only for nested structs
+                        local applied = 0
+                        for _, entry in ipairs(snapshots) do
+                            for _, mapping_name in ipairs(entry.names) do
+                                local failure = {}
+                                local args = {
+                                    MappingName = FName(mapping_name),
+                                    Slot = 1, -- EPlayerMappableKeySlot::First
+                                    NewKey = { KeyName = FName(entry.dst) },
+                                    bCreateMatchingSlotIfNeeded = false,
+                                    bDeferOnSettingsChangedBroadcast = false,
+                                }
+                                if profile_tag_table then
+                                    args.ProfileId = profile_tag_table
+                                end
+                                local ok_m, err_m = pcall(function()
+                                    us:MapPlayerKey(args, failure)
+                                end)
+                                if ok_m then
+                                    applied = applied + 1
+                                    print(string.format("%s Mapped %s: %s -> %s\n",
+                                        MOD_NAME, mapping_name, entry.src, entry.dst))
+                                else
+                                    print(string.format("%s MapPlayerKey failed for %s: %s\n",
+                                        MOD_NAME, mapping_name, tostring(err_m)))
+                                end
+                            end
+                        end
+
+                        if applied > 0 then
+                            pcall(function() us:ApplySettings() end)
+                            local ok_sub, subs = pcall(FindAllOf, "EnhancedInputLocalPlayerSubsystem")
+                            if ok_sub and subs then
+                                for _, sub in ipairs(subs) do
+                                    if sub:IsValid() then
+                                        pcall(function() sub:RequestRebuildControlMappings(false, 1) end)
+                                    end
+                                end
+                            end
+                            remaps_applied = true
+                            print(string.format("%s Applied %d remapped binding(s) in %s!\n",
+                                MOD_NAME, applied, prof:GetFName():ToString()))
+                            return
+                        end
+                    end
+                end
+            end
+        end
+    end
 end
 
-ExecuteWithDelay(4000, function()
-    pcall(apply_remaps)
-end)
-
-RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
-    ExecuteWithDelay(1500, function()
-        pcall(apply_remaps)
-    end)
-end)
+local function safe_apply_remaps()
+    local ok, err = pcall(apply_remaps)
+    if not ok then
+        print(MOD_NAME .. " Remap ERROR: " .. tostring(err) .. "\n")
+    end
+end
 
 -- ============================================================================
--- Phase 2: Event-Driven DualSense Haptics & Context-Aware Trigger Bridge
+-- Part 2: Event-Driven DualSense Haptics & Context-Aware Trigger Bridge
 -- ============================================================================
 
-local EVENTS_LOG_PATH = "Mods/TbodDsConfigurer/events.log"
 local last_event_time = {}
+local sample_ak_seen = {}
+local sample_ak_count = 0
 
--- Truncate events.log on startup so it never grows unbounded
 local function init_events_log()
     local f = io.open(EVENTS_LOG_PATH, "w")
     if f then
         f:close()
+        print(MOD_NAME .. " Initialized events.log at " .. EVENTS_LOG_PATH .. "\n")
+    else
+        print(MOD_NAME .. " WARNING: Failed to open events.log at " .. EVENTS_LOG_PATH .. "\n")
     end
 end
 pcall(init_events_log)
@@ -297,110 +380,118 @@ local function map_ak_event_name(raw_name)
         return "weapon_draw", 0.15
     elseif string.find(s, "footstep", 1, true)
         or string.find(s, "fs_", 1, true)
-        or string.find(s, "step_", 1, true)
+        or string.find(s, "step", 1, true)
     then
         return "footstep", 0.22
-    elseif string.find(s, "ui_click", 1, true)
-        or string.find(s, "ui_hover", 1, true)
-        or string.find(s, "ui_select", 1, true)
-        or string.find(s, "menu_click", 1, true)
-        or string.find(s, "menu_nav", 1, true)
+    elseif string.find(s, "ui_", 1, true)
+        or string.find(s, "menu", 1, true)
+        or string.find(s, "click", 1, true)
+        or string.find(s, "hover", 1, true)
+        or string.find(s, "select", 1, true)
     then
         return "ui_click", 0.08
-    elseif string.find(s, "swing", 1, true)
-        or string.find(s, "whoosh", 1, true)
-        or string.find(s, "melee_attack", 1, true)
-    then
-        return "melee_swing", 0.10
-    elseif string.find(s, "impact", 1, true)
-        or string.find(s, "hit_flesh", 1, true)
-        or string.find(s, "hit_metal", 1, true)
-        or string.find(s, "hit_armor", 1, true)
-    then
-        return "hit_impact", 0.08
     elseif string.find(s, "parry", 1, true)
         or string.find(s, "deflect", 1, true)
     then
         return "parry", 0.12
     elseif string.find(s, "block", 1, true) then
         return "block", 0.10
+    elseif string.find(s, "impact", 1, true)
+        or string.find(s, "hit", 1, true)
+        or string.find(s, "slash", 1, true)
+    then
+        return "hit_impact", 0.08
+    elseif string.find(s, "swing", 1, true)
+        or string.find(s, "whoosh", 1, true)
+        or string.find(s, "attack", 1, true)
+    then
+        return "melee_swing", 0.10
     elseif string.find(s, "shadowstep", 1, true)
         or string.find(s, "blink", 1, true)
+        or string.find(s, "dash", 1, true)
     then
         return "shadowstep", 0.18
-    elseif string.find(s, "drink_blood", 1, true)
-        or string.find(s, "blood_drink", 1, true)
+    elseif string.find(s, "blood", 1, true)
         or string.find(s, "feed", 1, true)
+        or string.find(s, "bite", 1, true)
     then
         return "drink_blood", 0.25
     elseif string.find(s, "focus", 1, true) then
         return "focus_mode", 0.20
     elseif string.find(s, "dodge", 1, true)
         or string.find(s, "evade", 1, true)
+        or string.find(s, "roll", 1, true)
     then
         return "dodge", 0.14
     elseif string.find(s, "land", 1, true)
         or string.find(s, "jump", 1, true)
     then
         return "jump_land", 0.15
+    elseif string.find(s, "damage", 1, true)
+        or string.find(s, "hurt", 1, true)
+    then
+        return "take_damage", 0.15
     end
     return nil, 0
 end
 
 local function handle_ak_event(ak_event)
-    if not ak_event or not ak_event:IsValid() then
-        return
-    end
-    local name = ak_event:GetFName():ToString()
+    if not ak_event then return end
+    local ok_v, valid = pcall(function() return ak_event:IsValid() end)
+    if not ok_v or not valid then return end
+    local ok_n, name = pcall(function() return ak_event:GetFName():ToString() end)
+    if not ok_n or not name then return end
+
     local mapped, cooldown = map_ak_event_name(name)
     if mapped then
         emit_event(mapped, cooldown)
+    elseif sample_ak_count < 12 and not sample_ak_seen[name] then
+        sample_ak_seen[name] = true
+        sample_ak_count = sample_ak_count + 1
+        print(string.format("%s [AkEvent sample] %s\n", MOD_NAME, name))
     end
 end
 
 local function register_safe_hook(func_path, callback)
-    pcall(function()
+    local ok = pcall(function()
         RegisterHook(func_path, function(...)
             pcall(callback, ...)
         end)
     end)
+    if ok then
+        print(MOD_NAME .. " Hooked " .. func_path .. "\n")
+    end
 end
 
--- Wwise / AkAudio hooks
-register_safe_hook("/Script/AkAudio.AkComponent:PostAkEvent", function(_self, AkEvent)
-    handle_ak_event(AkEvent and AkEvent:get())
+ExecuteWithDelay(4000, function()
+    ExecuteInGameThread(function()
+        -- Remapper hooks
+        register_safe_hook("/Script/Engine.PlayerController:ClientRestart", function()
+            ExecuteWithDelay(1500, function()
+                ExecuteInGameThread(safe_apply_remaps)
+            end)
+        end)
+        safe_apply_remaps()
+
+        -- Wwise / AkAudio hooks (1st arg in RegisterHook is always self!)
+        register_safe_hook("/Script/AkAudio.AkComponent:PostAkEvent", function(_self, AkEvent)
+            handle_ak_event(AkEvent and AkEvent:get())
+        end)
+
+        register_safe_hook("/Script/AkAudio.AkGameplayStatics:PostEvent", function(_self, AkEvent)
+            handle_ak_event(AkEvent and AkEvent:get())
+        end)
+
+        register_safe_hook("/Script/AkAudio.AkGameplayStatics:PostEventAtLocation", function(_self, AkEvent)
+            handle_ak_event(AkEvent and AkEvent:get())
+        end)
+
+        -- Pause state (auto-relaxes L2/R2 adaptive triggers in menus)
+        register_safe_hook("/Script/Engine.PlayerController:SetPaused", function(_self, bPaused)
+            local paused = bPaused and bPaused:get()
+            emit_event(paused and "menu_open" or "menu_close", 0.05)
+        end)
+    end)
 end)
 
-register_safe_hook("/Script/AkAudio.AkGameplayStatics:PostEvent", function(AkEvent)
-    handle_ak_event(AkEvent and AkEvent:get())
-end)
-
--- Gameplay & UI state hooks (safe no-ops if a UFunction is absent)
-register_safe_hook("/Script/Engine.PlayerController:SetPaused", function(_self, bPaused)
-    local paused = bPaused and bPaused:get()
-    emit_event(paused and "menu_open" or "menu_close", 0.05)
-end)
-
-local GAMEPLAY_HOOKS = {
-    { "OnMenuOpenChanged", function(_self, is_open)
-        local open = is_open and is_open:get()
-        emit_event(open and "menu_open" or "menu_close", 0.05)
-    end },
-    { "OnFocusModeEntered", function() emit_event("focus_enter", 0.10) end },
-    { "OnFocusModeExited", function() emit_event("focus_exit", 0.10) end },
-    { "OnAttackStarted", function() emit_event("melee_swing", 0.10) end },
-    { "OnAttackImpact", function() emit_event("hit_impact", 0.08) end },
-    { "OnBlockImpact", function() emit_event("block", 0.10) end },
-    { "OnParryImpact", function() emit_event("parry", 0.12) end },
-    { "OnHitReceived", function() emit_event("take_damage", 0.12) end },
-    { "OnDodgeStarted", function() emit_event("dodge", 0.14) end },
-    { "OnJumped", function() emit_event("jump_land", 0.15) end },
-    { "OnLanded", function() emit_event("jump_land", 0.15) end },
-    { "OnShadowstepStarted", function() emit_event("shadowstep", 0.18) end },
-    { "OnDrinkBloodSubsystemBloodDrinkingStarted", function() emit_event("drink_blood", 0.25) end },
-}
-
-for _, entry in ipairs(GAMEPLAY_HOOKS) do
-    local fn_name, cb = entry[1], entry[2]
-    register_safe_hook("/Script/Dawnwalker." .. fn_name, cb)
-end
+print(MOD_NAME .. " Loaded (dir=" .. MOD_DIR .. ")\n")
