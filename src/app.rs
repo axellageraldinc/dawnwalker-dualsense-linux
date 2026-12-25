@@ -94,15 +94,106 @@ fn ps_pill_color(btn: ButtonId) -> Color32 {
     }
 }
 
+fn draw_button_icon(ui: &mut egui::Ui, btn: ButtonId, size: f32) {
+    let color = ps_pill_color(btn);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let center = rect.center();
+    let r = size * 0.36;
+    let stroke = Stroke::new(1.8_f32, color);
+
+    match btn {
+        ButtonId::Triangle => {
+            let p1 = egui::pos2(center.x, center.y - r);
+            let p2 = egui::pos2(center.x + r * 0.866, center.y + r * 0.6);
+            let p3 = egui::pos2(center.x - r * 0.866, center.y + r * 0.6);
+            painter.add(egui::Shape::closed_line(vec![p1, p2, p3], stroke));
+        }
+        ButtonId::Circle => {
+            painter.circle_stroke(center, r * 0.9, stroke);
+        }
+        ButtonId::Cross => {
+            let d = r * 0.78;
+            painter.line_segment(
+                [egui::pos2(center.x - d, center.y - d), egui::pos2(center.x + d, center.y + d)],
+                stroke,
+            );
+            painter.line_segment(
+                [egui::pos2(center.x + d, center.y - d), egui::pos2(center.x - d, center.y + d)],
+                stroke,
+            );
+        }
+        ButtonId::Square => {
+            let sq = egui::Rect::from_center_size(center, egui::vec2(r * 1.6, r * 1.6));
+            painter.rect_stroke(sq, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
+        }
+        ButtonId::DPadUp | ButtonId::DPadDown | ButtonId::DPadLeft | ButtonId::DPadRight => {
+            let d = r * 0.85;
+            let pts = match btn {
+                ButtonId::DPadUp => vec![
+                    egui::pos2(center.x, center.y - d),
+                    egui::pos2(center.x + d * 0.8, center.y + d * 0.55),
+                    egui::pos2(center.x - d * 0.8, center.y + d * 0.55),
+                ],
+                ButtonId::DPadDown => vec![
+                    egui::pos2(center.x, center.y + d),
+                    egui::pos2(center.x + d * 0.8, center.y - d * 0.55),
+                    egui::pos2(center.x - d * 0.8, center.y - d * 0.55),
+                ],
+                ButtonId::DPadLeft => vec![
+                    egui::pos2(center.x - d, center.y),
+                    egui::pos2(center.x + d * 0.55, center.y - d * 0.8),
+                    egui::pos2(center.x + d * 0.55, center.y + d * 0.8),
+                ],
+                ButtonId::DPadRight => vec![
+                    egui::pos2(center.x + d, center.y),
+                    egui::pos2(center.x - d * 0.55, center.y - d * 0.8),
+                    egui::pos2(center.x - d * 0.55, center.y + d * 0.8),
+                ],
+                _ => unreachable!(),
+            };
+            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+        _ => {
+            painter.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                btn.symbol(),
+                egui::FontId::proportional(size * 0.65),
+                color,
+            );
+        }
+    }
+}
+
 fn render_ps_pill(ui: &mut egui::Ui, btn: ButtonId) {
     let color = ps_pill_color(btn);
+    let is_icon = matches!(
+        btn,
+        ButtonId::Cross
+            | ButtonId::Circle
+            | ButtonId::Square
+            | ButtonId::Triangle
+            | ButtonId::DPadUp
+            | ButtonId::DPadDown
+            | ButtonId::DPadLeft
+            | ButtonId::DPadRight
+    );
     egui::Frame::new()
         .fill(color.linear_multiply(0.12))
         .stroke(Stroke::new(1.0_f32, color.linear_multiply(0.35)))
         .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(8, 3))
+        .inner_margin(if is_icon {
+            Margin::symmetric(6, 4)
+        } else {
+            Margin::symmetric(8, 3)
+        })
         .show(ui, |ui| {
-            ui.label(RichText::new(btn.symbol()).strong().size(12.5).color(color));
+            if is_icon {
+                draw_button_icon(ui, btn, 16.0);
+            } else {
+                ui.label(RichText::new(btn.symbol()).strong().size(12.5).color(color));
+            }
         });
 }
 
@@ -283,13 +374,20 @@ impl TbodApp {
                     .width(108.0)
                     .show_ui(ui, |ui| {
                         for candidate in ButtonId::ALL {
-                            let label = format!("{} ({})", candidate.symbol(), candidate.default_action());
-                            if ui
-                                .selectable_label(assigned == candidate, label)
-                                .clicked()
-                            {
-                                self.config.assign_button(slot, candidate);
-                            }
+                            ui.horizontal(|ui| {
+                                draw_button_icon(ui, candidate, 14.0);
+                                let label = format!(
+                                    "{} ({})",
+                                    candidate.symbol(),
+                                    candidate.default_action()
+                                );
+                                if ui
+                                    .selectable_label(assigned == candidate, label)
+                                    .clicked()
+                                {
+                                    self.config.assign_button(slot, candidate);
+                                }
+                            });
                         }
                     });
             });
@@ -343,8 +441,8 @@ impl TbodApp {
                             .color(TEXT_SECONDARY),
                     );
                     ui.add_space(6.0);
-                    ui.label(RichText::new("L Stick  →  Movement").size(13.0).color(TEXT_PRIMARY));
-                    ui.label(RichText::new("R Stick  →  Camera").size(13.0).color(TEXT_PRIMARY));
+                    ui.label(RichText::new("L Stick  ->  Movement").size(13.0).color(TEXT_PRIMARY));
+                    ui.label(RichText::new("R Stick  ->  Camera").size(13.0).color(TEXT_PRIMARY));
                     ui.add_space(6.0);
                 });
             });
