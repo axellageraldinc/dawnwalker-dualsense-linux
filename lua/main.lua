@@ -468,6 +468,16 @@ local function is_player_mesh(mesh_comp)
     return ok and is_player
 end
 
+local function is_player_component(comp)
+    if not comp or not comp:IsValid() then return false end
+    local ok, is_player = pcall(function()
+        local owner = comp:GetOwner()
+        if not owner or not owner:IsValid() then return false end
+        return owner:IsPlayerControlled()
+    end)
+    return ok and is_player == true
+end
+
 local function register_safe_hook(func_path, callback)
     local ok = pcall(function()
         RegisterHook(func_path, function(...)
@@ -562,7 +572,83 @@ ExecuteWithDelay(4000, function()
             emit_event(paused and "menu_open" or "menu_close", 0.05)
         end)
 
-        -- 5. Wwise Blueprint fallback hooks
+        -- 6. Combat & Montages (DogwoodCombat / Dawnwalker)
+        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:OnCombatMontageStarted", function(self_comp, Montage)
+            if not is_player_component(self_comp) then return end
+            local m = Montage and Montage:get()
+            if not m or not m:IsValid() then return end
+            local name = m:GetFName():ToString()
+            if string.find(name, "_Parry_", 1, true) or string.find(name, "ParryReaction", 1, true) then
+                emit_event("parry", 0.12)
+            elseif string.find(name, "_Block_", 1, true) or string.find(name, "OmniBlock", 1, true) then
+                emit_event("block", 0.10)
+            elseif string.find(name, "HitHeavy", 1, true) or string.find(name, "_Hit_", 1, true) then
+                emit_event("take_damage", 0.14)
+            elseif string.find(name, "_AA_", 1, true) or string.find(name, "_Attack_", 1, true) or string.find(name, "Finisher", 1, true) then
+                emit_event("melee_swing", 0.10)
+            end
+        end)
+
+        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:OnHitboxOverlap", function(self_comp)
+            if not is_player_component(self_comp) then return end
+            emit_event("hit_impact", 0.08)
+        end)
+
+        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:SetDesiredBlockState", function(self_comp)
+            if not is_player_component(self_comp) then return end
+            emit_event("block", 0.12)
+        end)
+
+        register_safe_hook("/Script/DogwoodCombat.PlayerCombatComponent:OnDodge", function()
+            emit_event("dodge", 0.15)
+        end)
+
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnDodge", function()
+            emit_event("dodge", 0.15)
+        end)
+
+        -- 7. Core Abilities (Focus, Shadowstep, Drink Blood)
+        register_safe_hook("/Script/DogwoodCombat.CombatFocusComponent:OnFocusModeEntered", function()
+            emit_event("focus_enter", 0.05)
+        end)
+
+        register_safe_hook("/Script/DogwoodCombat.CombatFocusComponent:OnFocusModeExited", function()
+            emit_event("focus_exit", 0.05)
+        end)
+
+        register_safe_hook("/Script/Dawnwalker.DWCharacterShadowstepComponent:StartShadowstep", function()
+            emit_event("shadowstep", 0.15)
+        end)
+
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnDrinkBloodSubsystemBloodDrinkingStarted", function()
+            emit_event("drink_blood", 0.25)
+        end)
+
+        -- 8. Camera Shake Landings
+        register_safe_hook("/Script/Engine.PlayerController:ClientStartCameraShake", function(_self, ShakeClass)
+            local sc = ShakeClass and ShakeClass:get()
+            if sc and sc:IsValid() then
+                local name = sc:GetFName():ToString()
+                if string.find(name, "Landing", 1, true) then
+                    emit_event("jump_land", 0.15)
+                end
+            end
+        end)
+
+        -- 9. GamepadVibrationSubsystem
+        register_safe_hook("/Script/GamepadVibration.GamepadVibrationSubsystem:PlayVibration", function()
+            emit_event("hit_impact", 0.10)
+        end)
+
+        register_safe_hook("/Script/GamepadVibration.GamepadVibrationSubsystem:PlayPresetVibration", function()
+            emit_event("hit_impact", 0.10)
+        end)
+
+        register_safe_hook("/Script/GamepadVibration.GamepadVibrationSubsystem:PlayDataTableVibration", function()
+            emit_event("hit_impact", 0.10)
+        end)
+
+        -- 10. Wwise Blueprint fallback hooks
         register_safe_hook("/Script/AkAudio.AkGameplayStatics:PostEvent", function(_self, AkEvent)
             local ev = AkEvent and AkEvent:get()
             if ev and ev:IsValid() then

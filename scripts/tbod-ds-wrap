@@ -18,4 +18,9 @@ if [[ -x "$BIN" ]]; then
     DAEMON_PID=$!
 fi
 
+HID_GUARD="/home/axell/.local/lib/libtbod_hid_guard.so"
+if [[ -f "$HID_GUARD" ]]; then
+    export LD_PRELOAD="${HID_GUARD}${LD_PRELOAD:+:$LD_PRELOAD}"
+fi
+
 "$@"

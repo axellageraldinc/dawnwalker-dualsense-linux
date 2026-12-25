@@ -68,3 +68,12 @@ MIT
   ```bash
   WINEDLLOVERRIDES="dwmapi=n,b" PROTON_USE_PIPEWIRE=0 game-performance tbod-ds-wrap %command%
   ```
+- **Linux `LD_PRELOAD` HID Guard (`hid_guard/tbod_hid_guard.c` → `~/.local/lib/libtbod_hid_guard.so`)**:
+  - Intercepts `write(2)` and `close(2)` in the game/Proton process via `dlsym(RTLD_NEXT, ...)`, caching Sony DualSense (`054C:0CE6` / `054C:0DF2`) `/dev/hidraw*` file descriptors.
+  - Strips legacy rumble (`0x01`, `0x02`) and trigger override (`0x04`, `0x08`) flags plus motor bytes (`local[3]`, `local[4]`) from DualSense USB Output Report `0x02` writes without blocking or dropping writes, preventing Wine/Proton from resetting or overriding adaptive triggers.
+  - `tbod-ds-wrap` starts `tbod-ds-configurer --daemon` before exporting `LD_PRELOAD` for the game, so the daemon retains unrestricted `/dev/hidraw*` write access.
+  - Build & install:
+    ```bash
+    gcc -shared -fPIC -O2 -Wall -Wextra -o target/release/libtbod_hid_guard.so hid_guard/tbod_hid_guard.c -ldl
+    ln -sf "$(pwd)/target/release/libtbod_hid_guard.so" ~/.local/lib/libtbod_hid_guard.so
+    ```
