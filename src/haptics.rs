@@ -446,6 +446,11 @@ fn find_dualsense_sink_name() -> Option<String> {
 
 fn ensure_dualsense_sink_ready() {
     let sink = find_dualsense_sink_name().unwrap_or_else(|| DUALSENSE_SINK.to_string());
+    let _ = Command::new("amixer")
+        .args(["-c", "Controller", "sset", "PCM", "100%", "unmute"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
     let _ = Command::new("pactl")
         .args(["set-sink-mute", &sink, "0"])
         .stdout(Stdio::null())
@@ -462,23 +467,17 @@ fn spawn_pw_cat() -> Option<Child> {
     // Only spawn if DualSense Direct sink actually exists (never fall back to headset!)
     let sink = find_dualsense_sink_name()?;
     ensure_dualsense_sink_ready();
-    let target_arg = format!("--target={sink}");
-    let props_arg = format!(
-        "target.object={sink} node.dont-reconnect=true stream.dont-remix=true media.name=tbod-dualsense-haptics"
-    );
-    Command::new("pw-cat")
+    let device_arg = format!("--device={sink}");
+    Command::new("paplay")
         .args([
-            "-p",
             "--raw",
-            &target_arg,
-            "-P",
-            &props_arg,
-            "--format=s16",
+            &device_arg,
+            "--format=s16le",
             "--rate=48000",
             "--channels=4",
-            "--channel-map=FL,FR,RL,RR",
-            "--latency=10ms",
-            "-",
+            "--channel-map=front-left,front-right,rear-left,rear-right",
+            "--client-name=tbod-dualsense-haptics",
+            "--latency-msec=15",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
