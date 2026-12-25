@@ -477,6 +477,7 @@ fn spawn_pw_cat() -> Option<Child> {
             "--channels=4",
             "--channel-map=front-left,front-right,rear-left,rear-right",
             "--client-name=tbod-dualsense-haptics",
+            "--volume=65536",
             "--latency-msec=15",
         ])
         .stdin(Stdio::piped())
