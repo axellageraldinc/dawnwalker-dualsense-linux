@@ -1,0 +1,11 @@
+[package]
+name = "tbod-ds-configurer"
+version = "0.1.0"
+edition = "2021"
+description = "DualSense controller remapper and adaptive trigger configurer for The Blood of Dawnwalker"
+license = "MIT"
+
+[dependencies]
+eframe = "0.31"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

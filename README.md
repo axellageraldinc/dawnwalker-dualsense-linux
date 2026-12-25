@@ -1,0 +1,56 @@
+# tbod-ds-configurer
+
+A standalone Rust GUI application and bundled UE4SS Lua mod for configuring Sony DualSense controller remaps and adaptive triggers in **The Blood of Dawnwalker** on Linux.
+
+## Features
+
+- **Controller Remap (Default Preset):**
+  - All 14 remappable DualSense buttons with exact in-game action labels (`Block`, `Focus`, `Attack`, `Shadowstep`, `Jump`, `Crouch`, `Interact`, `Draw Weapon`, `Sprint`, `Lock Target`, and all 4 Quickslots).
+  - Automatic conflict resolution: assigning a button already bound to another action swaps the two so nothing is left unbound.
+  - One-click **Reset to Default**, **Apply / Save**, and **Install / Update UE4SS Mod**.
+- **Bundled UE4SS Lua Mod (`lua/main.lua`):**
+  - Dependency-free JSON config parser.
+  - Snapshots all mapping names before applying `MapPlayerKey`, supporting arbitrary multi-way button permutations without periodic polling or stutters.
+  - Automatically disables `DawnwalkerR1SquareSwap` in `mods.txt` if present to prevent conflicts.
+- **Adaptive Triggers & Haptics:**
+  - L2 (`Focus`) and R2 (`Shadowstep`) presets (`Off`, `Light`, `Medium`, `Firm`) and `0%–100%` strength sliders.
+  - Uses the 48-byte `0x21` DualSense USB Output Report `0x02` (`report[1] = 0x0C`, `O_WRONLY` on `/dev/hidraw*`).
+  - Haptics section scaffolded for upcoming event-driven DualSense haptics.
+
+## Prerequisites
+
+- Linux with Rust toolchain (`cargo`, `rustc`)
+- USB-connected Sony DualSense or DualSense Edge (`/dev/hidraw*` write permission)
+- UE4SS installed in `<GameDir>/Dawnwalker/Binaries/Win64/ue4ss/`
+
+## Build & Run
+
+```bash
+cargo test
+cargo build --release
+./target/release/tbod-ds-configurer
+```
+
+## Steam Launch Options
+
+1. **Beginning** (alongside other `KEY=VALUE` environment variables, required for UE4SS):
+   ```
+   WINEDLLOVERRIDES="dwmapi=n,b"
+   ```
+2. **Middle** (after all `KEY=VALUE` options and before `%command%`, optional for triggers):
+   ```
+   tbod-ds-wrap
+   ```
+3. **Full example:**
+   ```
+   WINEDLLOVERRIDES="dwmapi=n,b" PROTON_USE_PIPEWIRE=0 game-performance tbod-ds-wrap %command%
+   ```
+
+## Rollback / Uninstall
+
+1. Open `<GameDir>/Dawnwalker/Binaries/Win64/ue4ss/Mods/mods.txt` and set `TbodDsConfigurer : 0` (or remove the line).
+2. Optionally delete `<GameDir>/Dawnwalker/Binaries/Win64/ue4ss/Mods/TbodDsConfigurer/` and `~/.config/tbod-ds-configurer/`.
+
+## License
+
+MIT
