@@ -42,13 +42,11 @@ fn preset_multiplier(cfg: &TriggerConfig) -> f32 {
     base * (cfg.strength as f32 / 100.0)
 }
 
-/// Build a 48-byte DualSense USB Output Report 0x02.
-/// Byte 1 = 0x0E: BIT(1) HAPTICS_SELECT=1, BIT(0) COMPATIBLE_VIBRATION=0 (disables legacy rumble
-/// and unlocks native USB 4-channel audio-haptics), BIT(2)=R2 trigger, BIT(3)=L2 trigger.
+/// Build a 48-byte DualSense USB Output Report 0x02 preserving USB 4-channel audio-haptics (0x0C).
 pub fn build_trigger_report(l2: &TriggerConfig, r2: &TriggerConfig) -> [u8; 48] {
     let mut report = [0u8; 48];
     report[0] = 0x02;
-    report[1] = 0x0E; // Unlock USB audio-haptics (clear legacy rumble) + update R2/L2 triggers
+    report[1] = 0x0C; // Enable R2 + L2 trigger updates; preserve USB audio-haptics
 
     let r2_mult = preset_multiplier(r2);
     let l2_mult = preset_multiplier(l2);
