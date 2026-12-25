@@ -313,13 +313,13 @@ pub fn synthesize_waveform(event: HapticEvent, strength: f32) -> Vec<[i16; 4]> {
             }
         }
         HapticEvent::UiClick => {
-            let n = ms(16);
+            let n = ms(38);
             out.reserve(n);
             for i in 0..n {
                 let t = i as f32 / SAMPLE_RATE as f32;
                 let u = i as f32 / n as f32;
-                let env = (-u * 22.0).exp();
-                let s = (TAU * 220.0 * t).sin() * env * 0.5 * amp;
+                let env = (-u * 6.5).exp();
+                let s = ((TAU * 155.0 * t).sin() * 0.7 + (TAU * 95.0 * t).sin() * 0.3) * env * 0.95 * amp;
                 out.push([0, 0, to_s16(s), to_s16(s)]);
             }
         }
@@ -520,7 +520,12 @@ pub fn run_daemon() {
     apply_triggers_quiet(&cfg.l2_trigger, &cfg.r2_trigger);
     let mut last_trigger_refresh = Instant::now();
 
-    let mut file_pos: u64 = 0;
+    let mut file_pos: u64 = cfg
+        .game_dir
+        .as_deref()
+        .and_then(|d| fs::metadata(events_log_path(d)).ok())
+        .map(|m| m.len())
+        .unwrap_or(0);
 
     while !STOP_REQUESTED.load(Ordering::SeqCst) {
         if last_trigger_refresh.elapsed() >= Duration::from_millis(2500) {
@@ -647,6 +652,8 @@ fn trigger_if_enabled(ev: HapticEvent, cfg: &AppConfig, mixer: &HapticMixer) {
         return;
     }
     let strength = (cfg.haptics.master_strength as f32 / 100.0) * (setting.strength as f32 / 100.0);
+    println!("[tbod-ds-daemon] trigger {} (strength={:.2})", ev.id(), strength);
+    let _ = std::io::stdout().flush();
     mixer.trigger(ev, strength);
 }
 
