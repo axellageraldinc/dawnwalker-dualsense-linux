@@ -467,18 +467,23 @@ fn spawn_pw_cat() -> Option<Child> {
     // Only spawn if DualSense Direct sink actually exists (never fall back to headset!)
     let sink = find_dualsense_sink_name()?;
     ensure_dualsense_sink_ready();
-    let device_arg = format!("--device={sink}");
-    Command::new("paplay")
+    let target_arg = format!("--target={sink}");
+    let props_arg = format!(
+        "{{ target.object=\"{sink}\" node.dont-reconnect=true stream.dont-remix=true media.name=\"tbod-dualsense-haptics\" }}"
+    );
+    Command::new("pw-cat")
         .args([
+            "-p",
             "--raw",
-            &device_arg,
-            "--format=s16le",
+            &target_arg,
+            "-P",
+            &props_arg,
+            "--format=s16",
             "--rate=48000",
             "--channels=4",
-            "--channel-map=front-left,front-right,rear-left,rear-right",
-            "--client-name=tbod-dualsense-haptics",
-            "--volume=65536",
-            "--latency-msec=15",
+            "--channel-map=FL,FR,RL,RR",
+            "--latency=10ms",
+            "-",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
