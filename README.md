@@ -12,10 +12,11 @@ A standalone Rust GUI application and bundled UE4SS Lua mod for configuring Sony
   - Dependency-free JSON config parser.
   - Snapshots all mapping names before applying `MapPlayerKey`, supporting arbitrary multi-way button permutations without periodic polling or stutters.
   - Automatically disables `DawnwalkerR1SquareSwap` in `mods.txt` if present to prevent conflicts.
-- **Adaptive Triggers & Haptics:**
-  - L2 (`Focus`) and R2 (`Shadowstep`) presets (`Off`, `Light`, `Medium`, `Firm`) and `0%–100%` strength sliders.
-  - Uses the 48-byte `0x21` DualSense USB Output Report `0x02` (`report[1] = 0x0C`, `O_WRONLY` on `/dev/hidraw*`).
-  - Haptics section scaffolded for upcoming event-driven DualSense haptics.
+- **Adaptive Triggers, RGB Lightbar & Parametric Directional Haptics:**
+  - L2 (`Focus`) and R2 (`Shadowstep`) presets (`Off`, `Light`, `Medium`, `Firm`) and `0%–100%` strength sliders, plus `Auto-Off in Menus`.
+  - Full DualSense 48-byte USB Output Report `0x02` (`valid_flag0 = 0x0C` for triggers, `valid_flag1 = 0x04` for RGB Lightbar), supporting `Off` (`0x05`), `Feedback` (`0x21`), and `Vibration` (`0x26`, 8–60 Hz) modes.
+  - Timed **Dynamic Combat Trigger Pulses** (melee swings, weapon arts, blocks, parries, hits, damage, finishers, landings, blood drinking, claw slides) and **Dynamic RGB Lightbar States** (rest, combat, focus, drink blood, low health, parry/damage flashes).
+  - **Parametric Directional Stereo Haptics Engine** (`48 kHz`, 4-channel `s16le` via native `pw-cat` pinned to `DualSense Direct`, `FL=0/FR=0`, `RL/RR` with 30% far-grip bleed for `L`/`R` panning) covering **40 events** across 4 collapsible groups (**Combat**, **Movement & Traversal**, **Abilities & Weapons**, **Ambient, Environment & UI**), each with a toggle, strength slider, and live **Test** button.
 
 ## Prerequisites
 

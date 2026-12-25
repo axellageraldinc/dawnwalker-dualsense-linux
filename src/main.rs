@@ -9,7 +9,9 @@ use eframe::egui;
 
 fn main() -> eframe::Result<()> {
     if std::env::args().any(|a| a == "--daemon") {
-        haptics::run_daemon();
+        if let Err(e) = haptics::run_daemon() {
+            eprintln!("tbod-ds-configurer haptics daemon error: {e}");
+        }
         return Ok(());
     }
 

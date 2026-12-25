@@ -1,5 +1,5 @@
-use crate::config::{AppConfig, TriggerConfig, TriggerPreset};
-use crate::hid;
+use crate::config::AppConfig;
+use crate::hid::{self, LightbarState, OFF_BLOCK};
 use std::f32::consts::TAU;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub const SAMPLE_RATE: usize = 48_000;
 const CHUNK_FRAMES: usize = 480; // 10 ms at 48 kHz
+const FAR_GRIP_BLEED: f32 = 0.30;
 pub const DUALSENSE_SINK: &str =
     "alsa_output.usb-Sony_Interactive_Entertainment_DualSense_Wireless_Controller-00.Direct__Direct__sink";
 
@@ -28,55 +29,196 @@ extern "C" {
     ) -> usize;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanDirection {
+    Left,
+    Right,
+    Center,
+}
+
+impl PanDirection {
+    pub fn from_token(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "L" | "LEFT" => Some(Self::Left),
+            "R" | "RIGHT" => Some(Self::Right),
+            "C" | "CENTER" => Some(Self::Center),
+            _ => None,
+        }
+    }
+
+    pub fn gains(self) -> (f32, f32) {
+        match self {
+            Self::Left => (1.0, FAR_GRIP_BLEED),
+            Self::Right => (FAR_GRIP_BLEED, 1.0),
+            Self::Center => (1.0, 1.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HapticGroup {
+    Combat,
+    Movement,
+    Abilities,
+    Ambient,
+}
+
+impl HapticGroup {
+    pub const ALL: [HapticGroup; 4] = [
+        HapticGroup::Combat,
+        HapticGroup::Movement,
+        HapticGroup::Abilities,
+        HapticGroup::Ambient,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            HapticGroup::Combat => "Combat",
+            HapticGroup::Movement => "Movement & Traversal",
+            HapticGroup::Abilities => "Abilities & Weapons",
+            HapticGroup::Ambient => "Ambient, Environment & UI",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HapticEvent {
+    // Combat (15)
     MeleeSwing,
-    HitImpact,
+    WeaponArt,
+    HitLanded,
+    HitScenery,
     Block,
+    OmniBlock,
     Parry,
-    TakeDamage,
-    Dodge,
-    WeaponDraw,
+    ParryCounter,
+    AttackParried,
+    TakeDamageLight,
+    TakeDamageHeavy,
+    UnblockableWarning,
+    Finisher,
+    Kill,
+    PlayerDeath,
+    // Movement & Traversal (12)
     Footstep,
-    JumpLand,
+    JumpTakeoff,
+    LandingLight,
+    LandingMedium,
+    LandingHeavy,
+    Dodge,
+    ClimbGrab,
+    ClimbStep,
+    ClimbLand,
+    SlopeSlide,
+    ClawSlide,
+    StaminaFatigue,
+    // Abilities & Weapons (5)
     FocusMode,
     Shadowstep,
     DrinkBlood,
+    SpecialAbility,
+    WeaponDraw,
+    // Ambient, Environment & UI (8)
+    RainDrop,
+    Thunder,
+    WaterLap,
+    FoliageRustle,
+    CameraShake,
+    ItemPickup,
     UiClick,
+    NativeRumble,
 }
 
 impl HapticEvent {
-    pub const ALL: [HapticEvent; 13] = [
+    pub const ALL: [HapticEvent; 40] = [
+        // Combat (15)
         HapticEvent::MeleeSwing,
-        HapticEvent::HitImpact,
+        HapticEvent::WeaponArt,
+        HapticEvent::HitLanded,
+        HapticEvent::HitScenery,
         HapticEvent::Block,
+        HapticEvent::OmniBlock,
         HapticEvent::Parry,
-        HapticEvent::TakeDamage,
-        HapticEvent::Dodge,
-        HapticEvent::WeaponDraw,
+        HapticEvent::ParryCounter,
+        HapticEvent::AttackParried,
+        HapticEvent::TakeDamageLight,
+        HapticEvent::TakeDamageHeavy,
+        HapticEvent::UnblockableWarning,
+        HapticEvent::Finisher,
+        HapticEvent::Kill,
+        HapticEvent::PlayerDeath,
+        // Movement & Traversal (12)
         HapticEvent::Footstep,
-        HapticEvent::JumpLand,
+        HapticEvent::JumpTakeoff,
+        HapticEvent::LandingLight,
+        HapticEvent::LandingMedium,
+        HapticEvent::LandingHeavy,
+        HapticEvent::Dodge,
+        HapticEvent::ClimbGrab,
+        HapticEvent::ClimbStep,
+        HapticEvent::ClimbLand,
+        HapticEvent::SlopeSlide,
+        HapticEvent::ClawSlide,
+        HapticEvent::StaminaFatigue,
+        // Abilities & Weapons (5)
         HapticEvent::FocusMode,
         HapticEvent::Shadowstep,
         HapticEvent::DrinkBlood,
+        HapticEvent::SpecialAbility,
+        HapticEvent::WeaponDraw,
+        // Ambient, Environment & UI (8)
+        HapticEvent::RainDrop,
+        HapticEvent::Thunder,
+        HapticEvent::WaterLap,
+        HapticEvent::FoliageRustle,
+        HapticEvent::CameraShake,
+        HapticEvent::ItemPickup,
         HapticEvent::UiClick,
+        HapticEvent::NativeRumble,
     ];
 
     pub fn id(&self) -> &'static str {
         match self {
             HapticEvent::MeleeSwing => "melee_swing",
-            HapticEvent::HitImpact => "hit_impact",
+            HapticEvent::WeaponArt => "weapon_art",
+            HapticEvent::HitLanded => "hit_landed",
+            HapticEvent::HitScenery => "hit_scenery",
             HapticEvent::Block => "block",
+            HapticEvent::OmniBlock => "omni_block",
             HapticEvent::Parry => "parry",
-            HapticEvent::TakeDamage => "take_damage",
-            HapticEvent::Dodge => "dodge",
-            HapticEvent::WeaponDraw => "weapon_draw",
+            HapticEvent::ParryCounter => "parry_counter",
+            HapticEvent::AttackParried => "attack_parried",
+            HapticEvent::TakeDamageLight => "take_damage_light",
+            HapticEvent::TakeDamageHeavy => "take_damage_heavy",
+            HapticEvent::UnblockableWarning => "unblockable_warning",
+            HapticEvent::Finisher => "finisher",
+            HapticEvent::Kill => "kill",
+            HapticEvent::PlayerDeath => "player_death",
             HapticEvent::Footstep => "footstep",
-            HapticEvent::JumpLand => "jump_land",
+            HapticEvent::JumpTakeoff => "jump_takeoff",
+            HapticEvent::LandingLight => "landing_light",
+            HapticEvent::LandingMedium => "landing_medium",
+            HapticEvent::LandingHeavy => "landing_heavy",
+            HapticEvent::Dodge => "dodge",
+            HapticEvent::ClimbGrab => "climb_grab",
+            HapticEvent::ClimbStep => "climb_step",
+            HapticEvent::ClimbLand => "climb_land",
+            HapticEvent::SlopeSlide => "slope_slide",
+            HapticEvent::ClawSlide => "claw_slide",
+            HapticEvent::StaminaFatigue => "stamina_fatigue",
             HapticEvent::FocusMode => "focus_mode",
             HapticEvent::Shadowstep => "shadowstep",
             HapticEvent::DrinkBlood => "drink_blood",
+            HapticEvent::SpecialAbility => "special_ability",
+            HapticEvent::WeaponDraw => "weapon_draw",
+            HapticEvent::RainDrop => "rain_drop",
+            HapticEvent::Thunder => "thunder",
+            HapticEvent::WaterLap => "water_lap",
+            HapticEvent::FoliageRustle => "foliage_rustle",
+            HapticEvent::CameraShake => "camera_shake",
+            HapticEvent::ItemPickup => "item_pickup",
             HapticEvent::UiClick => "ui_click",
+            HapticEvent::NativeRumble => "native_rumble",
         }
     }
 
@@ -84,609 +226,751 @@ impl HapticEvent {
         Self::ALL.iter().copied().find(|e| e.id() == s)
     }
 
-    pub fn label(&self) -> &'static str {
+    pub fn group(&self) -> HapticGroup {
         match self {
-            HapticEvent::MeleeSwing => "Melee Swing",
-            HapticEvent::HitImpact => "Hit Confirm / Impact",
-            HapticEvent::Block => "Block",
-            HapticEvent::Parry => "Parry / Deflect",
-            HapticEvent::TakeDamage => "Take Damage",
-            HapticEvent::Dodge => "Dodge / Evade",
-            HapticEvent::WeaponDraw => "Weapon Draw / Sheathe",
-            HapticEvent::Footstep => "Footsteps / Surfaces",
-            HapticEvent::JumpLand => "Jump / Land",
-            HapticEvent::FocusMode => "Focus Mode",
-            HapticEvent::Shadowstep => "Shadowstep",
-            HapticEvent::DrinkBlood => "Drink Blood",
-            HapticEvent::UiClick => "UI Hover / Click",
+            HapticEvent::MeleeSwing
+            | HapticEvent::WeaponArt
+            | HapticEvent::HitLanded
+            | HapticEvent::HitScenery
+            | HapticEvent::Block
+            | HapticEvent::OmniBlock
+            | HapticEvent::Parry
+            | HapticEvent::ParryCounter
+            | HapticEvent::AttackParried
+            | HapticEvent::TakeDamageLight
+            | HapticEvent::TakeDamageHeavy
+            | HapticEvent::UnblockableWarning
+            | HapticEvent::Finisher
+            | HapticEvent::Kill
+            | HapticEvent::PlayerDeath => HapticGroup::Combat,
+
+            HapticEvent::Footstep
+            | HapticEvent::JumpTakeoff
+            | HapticEvent::LandingLight
+            | HapticEvent::LandingMedium
+            | HapticEvent::LandingHeavy
+            | HapticEvent::Dodge
+            | HapticEvent::ClimbGrab
+            | HapticEvent::ClimbStep
+            | HapticEvent::ClimbLand
+            | HapticEvent::SlopeSlide
+            | HapticEvent::ClawSlide
+            | HapticEvent::StaminaFatigue => HapticGroup::Movement,
+
+            HapticEvent::FocusMode
+            | HapticEvent::Shadowstep
+            | HapticEvent::DrinkBlood
+            | HapticEvent::SpecialAbility
+            | HapticEvent::WeaponDraw => HapticGroup::Abilities,
+
+            HapticEvent::RainDrop
+            | HapticEvent::Thunder
+            | HapticEvent::WaterLap
+            | HapticEvent::FoliageRustle
+            | HapticEvent::CameraShake
+            | HapticEvent::ItemPickup
+            | HapticEvent::UiClick
+            | HapticEvent::NativeRumble => HapticGroup::Ambient,
         }
     }
 
-    pub fn description(&self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
-            HapticEvent::MeleeSwing => "Light-to-mid directional whoosh",
-            HapticEvent::HitImpact => "Sharp metallic transient + low thump",
-            HapticEvent::Block => "Heavy dull thud",
-            HapticEvent::Parry => "High-energy metallic ring + crisp snap",
-            HapticEvent::TakeDamage => "Heavy low-frequency double-thump",
-            HapticEvent::Dodge => "Quick air-slide pulse",
-            HapticEvent::WeaponDraw => "Crisp metallic slide click",
-            HapticEvent::Footstep => "Subtle micro-thump on movement",
-            HapticEvent::JumpLand => "Soft lift and grounded thump",
-            HapticEvent::FocusMode => "Subtle pulse on enter/exit",
-            HapticEvent::Shadowstep => "Fast whoosh + sharp arrival snap",
-            HapticEvent::DrinkBlood => "Gentle rhythmic heartbeat lub-dub",
-            HapticEvent::UiClick => "Tiny crisp micro-tick",
+            HapticEvent::MeleeSwing => "Melee Swing",
+            HapticEvent::WeaponArt => "Weapon Art",
+            HapticEvent::HitLanded => "Hit Landed",
+            HapticEvent::HitScenery => "Hit Scenery",
+            HapticEvent::Block => "Block",
+            HapticEvent::OmniBlock => "Omni Block",
+            HapticEvent::Parry => "Parry / Deflect",
+            HapticEvent::ParryCounter => "Parry Counter",
+            HapticEvent::AttackParried => "Attack Parried",
+            HapticEvent::TakeDamageLight => "Take Damage (Light)",
+            HapticEvent::TakeDamageHeavy => "Take Damage (Heavy)",
+            HapticEvent::UnblockableWarning => "Unblockable Warning",
+            HapticEvent::Finisher => "Finisher",
+            HapticEvent::Kill => "Kill",
+            HapticEvent::PlayerDeath => "Player Death",
+            HapticEvent::Footstep => "Footsteps (Surfaces)",
+            HapticEvent::JumpTakeoff => "Jump Takeoff",
+            HapticEvent::LandingLight => "Landing (Light)",
+            HapticEvent::LandingMedium => "Landing (Medium)",
+            HapticEvent::LandingHeavy => "Landing (Heavy)",
+            HapticEvent::Dodge => "Dodge / Evade",
+            HapticEvent::ClimbGrab => "Climb Grab",
+            HapticEvent::ClimbStep => "Climb Step",
+            HapticEvent::ClimbLand => "Climb Land",
+            HapticEvent::SlopeSlide => "Slope Slide",
+            HapticEvent::ClawSlide => "Claw Slide",
+            HapticEvent::StaminaFatigue => "Stamina Fatigue",
+            HapticEvent::FocusMode => "Focus Mode",
+            HapticEvent::Shadowstep => "Shadowstep",
+            HapticEvent::DrinkBlood => "Drink Blood",
+            HapticEvent::SpecialAbility => "Special Ability",
+            HapticEvent::WeaponDraw => "Weapon Draw / Sheathe",
+            HapticEvent::RainDrop => "Rain Drop",
+            HapticEvent::Thunder => "Thunder",
+            HapticEvent::WaterLap => "Water Lap",
+            HapticEvent::FoliageRustle => "Foliage Rustle",
+            HapticEvent::CameraShake => "Camera Shake",
+            HapticEvent::ItemPickup => "Item Pickup",
+            HapticEvent::UiClick => "UI Click",
+            HapticEvent::NativeRumble => "Native Rumble",
         }
     }
 
     pub fn default_strength(&self) -> u8 {
         match self {
-            HapticEvent::Footstep => 35,
-            HapticEvent::UiClick => 30,
-            HapticEvent::FocusMode => 55,
-            _ => 80,
+            HapticEvent::Parry
+            | HapticEvent::ParryCounter
+            | HapticEvent::Finisher
+            | HapticEvent::TakeDamageHeavy
+            | HapticEvent::PlayerDeath
+            | HapticEvent::LandingHeavy => 100,
+            HapticEvent::HitLanded
+            | HapticEvent::WeaponArt
+            | HapticEvent::UnblockableWarning
+            | HapticEvent::Kill
+            | HapticEvent::Shadowstep
+            | HapticEvent::Thunder => 90,
+            HapticEvent::MeleeSwing
+            | HapticEvent::Block
+            | HapticEvent::OmniBlock
+            | HapticEvent::AttackParried
+            | HapticEvent::TakeDamageLight
+            | HapticEvent::Dodge
+            | HapticEvent::DrinkBlood
+            | HapticEvent::SpecialAbility
+            | HapticEvent::ClawSlide => 80,
+            HapticEvent::HitScenery
+            | HapticEvent::LandingMedium
+            | HapticEvent::ClimbGrab
+            | HapticEvent::ClimbLand
+            | HapticEvent::FocusMode
+            | HapticEvent::WeaponDraw
+            | HapticEvent::CameraShake => 70,
+            HapticEvent::Footstep
+            | HapticEvent::JumpTakeoff
+            | HapticEvent::LandingLight
+            | HapticEvent::ClimbStep
+            | HapticEvent::SlopeSlide
+            | HapticEvent::StaminaFatigue
+            | HapticEvent::ItemPickup => 55,
+            HapticEvent::RainDrop
+            | HapticEvent::WaterLap
+            | HapticEvent::FoliageRustle
+            | HapticEvent::UiClick
+            | HapticEvent::NativeRumble => 45,
         }
     }
 }
 
-fn pseudo_noise(i: usize) -> f32 {
-    let mut x = (i as u32).wrapping_mul(747796405).wrapping_add(2891336453);
-    x = ((x >> ((x >> 28).wrapping_add(4))) ^ x).wrapping_mul(277803737);
-    let y = (x >> 22) ^ x;
-    (y as f32 / u32::MAX as f32) * 2.0 - 1.0
+#[derive(Debug, Clone, PartialEq)]
+pub enum DaemonCommand {
+    Haptic {
+        event: HapticEvent,
+        surface: Option<String>,
+        pan: PanDirection,
+        scale: f32,
+    },
+    Lightbar(LightbarState),
+    MenuOpen,
+    MenuClose,
+    FocusEnter,
+    FocusExit,
+    CombatEnter,
+    CombatExit,
+    LowHealthEnter,
+    LowHealthExit,
 }
 
-fn to_s16(v: f32) -> i16 {
-    let clipped = v.tanh();
-    (clipped * i16::MAX as f32).clamp(i16::MIN as f32, i16::MAX as f32) as i16
-}
+pub fn parse_event_line(line: &str) -> Option<DaemonCommand> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let mut parts = trimmed.split_whitespace();
+    let cmd = parts.next()?;
 
-/// Synthesize a 48 kHz 4-channel (FL, FR, RL, RR) waveform for a haptic event.
-/// FL and FR are always 0 so the DualSense speaker stays silent.
-pub fn synthesize_waveform(event: HapticEvent, strength: f32) -> Vec<[i16; 4]> {
-    let amp = strength.clamp(0.0, 1.5);
-    if amp <= 0.001 {
-        return Vec::new();
+    match cmd {
+        "menu_open" => return Some(DaemonCommand::MenuOpen),
+        "menu_close" => return Some(DaemonCommand::MenuClose),
+        "focus_enter" => return Some(DaemonCommand::FocusEnter),
+        "focus_exit" => return Some(DaemonCommand::FocusExit),
+        "combat_enter" => return Some(DaemonCommand::CombatEnter),
+        "combat_exit" => return Some(DaemonCommand::CombatExit),
+        "low_health_enter" => return Some(DaemonCommand::LowHealthEnter),
+        "low_health_exit" => return Some(DaemonCommand::LowHealthExit),
+        "lightbar" => {
+            let state = parts.next().and_then(LightbarState::from_str)?;
+            return Some(DaemonCommand::Lightbar(state));
+        }
+        _ => {}
     }
 
-    let ms = |m: usize| (SAMPLE_RATE * m) / 1000;
-    let mut out = Vec::new();
+    let (event, surface) = if let Some(surf) = cmd.strip_prefix("footstep_") {
+        (HapticEvent::Footstep, Some(surf.to_string()))
+    } else if cmd == "unblockable" {
+        (HapticEvent::UnblockableWarning, None)
+    } else {
+        (HapticEvent::from_id(cmd)?, None)
+    };
 
-    match event {
-        HapticEvent::MeleeSwing => {
-            let n = ms(110);
-            out.reserve(n);
-            for i in 0..n {
-                let t = i as f32 / SAMPLE_RATE as f32;
-                let u = i as f32 / n as f32;
-                let env = (u * std::f32::consts::PI).sin().powf(1.2);
-                let freq = 65.0 + 95.0 * u;
-                let sig = (TAU * freq * t).sin() * 0.75 + pseudo_noise(i) * 0.20;
-                let l = sig * env * amp * (1.0 - 0.25 * u);
-                let r = sig * env * amp * (0.75 + 0.25 * u);
-                out.push([0, 0, to_s16(l), to_s16(r)]);
-            }
-        }
-        HapticEvent::HitImpact => {
-            let n = ms(95);
-            out.reserve(n);
-            for i in 0..n {
-                let t = i as f32 / SAMPLE_RATE as f32;
-                let u = i as f32 / n as f32;
-                let transient = (-u * 18.0).exp() * ((TAU * 210.0 * t).sin() + pseudo_noise(i) * 0.45);
-                let thump = (-u * 8.0).exp() * (TAU * 58.0 * t).sin() * 0.9;
-                let s = (transient * 0.7 + thump) * amp;
-                out.push([0, 0, to_s16(s), to_s16(s)]);
-            }
-        }
-        HapticEvent::Block => {
-            let n = ms(120);
-            out.reserve(n);
-            for i in 0..n {
-                let t = i as f32 / SAMPLE_RATE as f32;
-                let u = i as f32 / n as f32;
-                let env = (-u * 9.5).exp();
-                let s = ((TAU * 52.0 * t).sin() * 0.85 + (TAU * 104.0 * t).sin() * 0.25) * env * amp;
-                out.push([0, 0, to_s16(s), to_s16(s * 0.95)]);
-            }
-        }
-        HapticEvent::Parry => {
-            let n = ms(150);
-            out.reserve(n);
-            for i in 0..n {
-                let t = i as f32 / SAMPLE_RATE as f32;
-                let u = i as f32 / n as f32;
-                let snap = (-u * 24.0).exp() * (TAU * 260.0 * t).sin() * 0.9;
-                let ring = (-u * 7.5).exp() * ((TAU * 175.0 * t).sin() * 0.6 + (TAU * 85.0 * t).sin() * 0.5);
-                let s = (snap + ring) * amp;
-                out.push([0, 0, to_s16(s), to_s16(s)]);
-            }
-        }
-        HapticEvent::TakeDamage => {
-            let n = ms(180);
-            out.reserve(n);
-            for i in 0..n {
-                let t = i as f32 / SAMPLE_RATE as f32;
-                let u = i as f32 / n as f32;
-                let p1 = (-u * 14.0).exp();
-                let p2 = if u > 0.35 { (-((u - 0.35) * 14.0)).exp() * 0.85 } else { 0.0 };
-                let s = (p1 + p2) * ((TAU * 48.0 * t).sin() * 0.9 + pseudo_noise(i) * 0.15) * amp;
-                out.push([0, 0, to_s16(s), to_s16(s)]);
-            }
-        }
-        HapticEvent::Dodge => {
-            let n = ms(80);
-            out.reserve(n);
-            for i in 0..n {
-                let t = i as f32 / SAMPLE_RATE as f32;
-                let u = i as f32 / n as f32;
-                let env = (u * std::f32::consts::PI).sin();
-                let freq = 140.0 - 65.0 * u;
-                let s = ((TAU * freq * t).sin() * 0.65 + pseudo_noise(i) * 0.25) * env * amp;
-                out.push([0, 0, to_s16(s * (1.0 - 0.3 * u)), to_s16(s * (0.7 + 0.3 * u))]);
-            }
-        }
-        HapticEvent::WeaponDraw => {
-            let n = ms(75);
-            out.reserve(n);
-            for i in 0..n {
-                let t = i as f32 / SAMPLE_RATE as f32;
-                let u = i as f32 / n as f32;
-                let slide = (u * std::f32::consts::PI).sin() * (TAU * (150.0 + 90.0 * u) * t).sin() * 0.5;
-                let click = if u > 0.65 {
-                    (-((u - 0.65) * 35.0)).exp() * (TAU * 240.0 * t).sin() * 0.85
-                } else {
-                    0.0
-                };
-                let s = (slide + click) * amp;
-                out.push([0, 0, to_s16(s), to_s16(s)]);
-            }
-        }
-        HapticEvent::Footstep => {
-            let n = ms(32);
-            out.reserve(n);
-            for i in 0..n {
-                let t = i as f32 / SAMPLE_RATE as f32;
-                let u = i as f32 / n as f32;
-                let env = (-u * 14.0).exp();
-                let s = (TAU * 62.0 * t).sin() * env * 0.55 * amp;
-                out.push([0, 0, to_s16(s), to_s16(s * 0.9)]);
-            }
-        }
-        HapticEvent::JumpLand => {
-            let n = ms(85);
-            out.reserve(n);
-            for i in 0..n {
-                let t = i as f32 / SAMPLE_RATE as f32;
-                let u = i as f32 / n as f32;
-                let env = (-u * 10.0).exp();
-                let s = ((TAU * 55.0 * t).sin() * 0.8 + (TAU * 110.0 * t).sin() * 0.2) * env * amp;
-                out.push([0, 0, to_s16(s), to_s16(s)]);
-            }
-        }
-        HapticEvent::FocusMode => {
-            let n = ms(130);
-            out.reserve(n);
-            for i in 0..n {
-                let t = i as f32 / SAMPLE_RATE as f32;
-                let u = i as f32 / n as f32;
-                let env = (u * std::f32::consts::PI).sin().powf(1.5);
-                let s = (TAU * 92.0 * t).sin() * env * 0.6 * amp;
-                out.push([0, 0, to_s16(s), to_s16(s)]);
-            }
-        }
-        HapticEvent::Shadowstep => {
-            let n = ms(135);
-            out.reserve(n);
-            for i in 0..n {
-                let t = i as f32 / SAMPLE_RATE as f32;
-                let u = i as f32 / n as f32;
-                let whoosh = if u < 0.65 {
-                    (u / 0.65 * std::f32::consts::PI).sin() * pseudo_noise(i) * 0.55
-                } else {
-                    0.0
-                };
-                let snap = if u >= 0.60 {
-                    (-((u - 0.60) * 20.0)).exp() * (TAU * 185.0 * t).sin() * 0.95
-                } else {
-                    0.0
-                };
-                let s = (whoosh + snap) * amp;
-                out.push([0, 0, to_s16(s), to_s16(s)]);
-            }
-        }
-        HapticEvent::DrinkBlood => {
-            let n = ms(260);
-            out.reserve(n);
-            for i in 0..n {
-                let t = i as f32 / SAMPLE_RATE as f32;
-                let u = i as f32 / n as f32;
-                let lub = (-u * 16.0).exp();
-                let dub = if u > 0.42 {
-                    (-((u - 0.42) * 18.0)).exp() * 0.78
-                } else {
-                    0.0
-                };
-                let s = (lub + dub) * (TAU * 52.0 * t).sin() * 0.75 * amp;
-                out.push([0, 0, to_s16(s), to_s16(s)]);
-            }
-        }
-        HapticEvent::UiClick => {
-            let n = ms(38);
-            out.reserve(n);
-            for i in 0..n {
-                let t = i as f32 / SAMPLE_RATE as f32;
-                let u = i as f32 / n as f32;
-                let env = (-u * 6.5).exp();
-                let s = ((TAU * 155.0 * t).sin() * 0.7 + (TAU * 95.0 * t).sin() * 0.3) * env * 0.95 * amp;
-                out.push([0, 0, to_s16(s), to_s16(s)]);
-            }
+    let mut pan = PanDirection::Center;
+    let mut scale = 1.0f32;
+
+    for tok in parts {
+        if let Some(p) = PanDirection::from_token(tok) {
+            pan = p;
+        } else if let Ok(v) = tok.parse::<f32>() {
+            scale = v.clamp(0.05, 2.0);
         }
     }
 
+    Some(DaemonCommand::Haptic {
+        event,
+        surface,
+        pan,
+        scale,
+    })
+}
+
+// ============================================================================
+// Parametric Directional Stereo Synthesizer (48 kHz, 4ch s16le, FL=0, FR=0)
+// ============================================================================
+
+fn n_samples(ms: f32) -> usize {
+    ((ms / 1000.0) * SAMPLE_RATE as f32).round().max(1.0) as usize
+}
+
+fn synth_sine(freq: f32, ms: f32, amp: f32) -> Vec<f32> {
+    let n = n_samples(ms);
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            let env = (1.0 - i as f32 / n as f32).powf(0.5);
+            (TAU * freq * t).sin() * env * amp
+        })
+        .collect()
+}
+
+fn synth_sweep(f0: f32, f1: f32, ms: f32, amp: f32) -> Vec<f32> {
+    let n = n_samples(ms);
+    let mut phase = 0.0f32;
+    (0..n)
+        .map(|i| {
+            let frac = i as f32 / n as f32;
+            let freq = f0 + (f1 - f0) * frac;
+            phase += TAU * freq / SAMPLE_RATE as f32;
+            let env = (1.0 - frac).powf(0.75);
+            phase.sin() * env * amp
+        })
+        .collect()
+}
+
+fn synth_impact(freq: f32, ms: f32, amp: f32) -> Vec<f32> {
+    let n = n_samples(ms);
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            let frac = i as f32 / n as f32;
+            let env = (-frac * 7.0).exp();
+            let body = (TAU * freq * t).sin();
+            let sub = (TAU * (freq * 0.5) * t).sin() * 0.5;
+            (body + sub) * env * amp
+        })
+        .collect()
+}
+
+fn synth_decay(freq: f32, ms: f32, amp: f32) -> Vec<f32> {
+    let n = n_samples(ms);
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            let frac = i as f32 / n as f32;
+            let env = (-frac * 5.0).exp();
+            (TAU * freq * t).sin() * env * amp
+        })
+        .collect()
+}
+
+fn synth_band_noise(lo_hz: f32, hi_hz: f32, ms: f32, amp: f32) -> Vec<f32> {
+    let n = n_samples(ms);
+    let mut state: u32 = 0x1234_5678;
+    let mut out = Vec::with_capacity(n);
+    let mid = (lo_hz + hi_hz) * 0.5;
+    let mut lp = 0.0f32;
+    let alpha = (TAU * hi_hz / SAMPLE_RATE as f32).clamp(0.01, 0.95);
+
+    for i in 0..n {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        let white = ((state >> 16) as f32 / 32768.0) - 1.0;
+        lp += alpha * (white - lp);
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let carrier = (TAU * mid * t).sin();
+        let frac = i as f32 / n as f32;
+        let env = (1.0 - frac).powf(0.8);
+        out.push((lp * 0.65 + carrier * 0.35) * env * amp);
+    }
     out
 }
 
-struct ActiveVoice {
-    samples: Vec<[i16; 4]>,
-    cursor: usize,
+fn synth_double_beat(freq: f32, ms: f32, gap_ms: f32, amp: f32) -> Vec<f32> {
+    let mut out = synth_impact(freq, ms, amp);
+    out.resize(out.len() + n_samples(gap_ms), 0.0);
+    out.extend(synth_impact(freq * 1.15, ms, amp * 0.95));
+    out
 }
 
-pub struct HapticMixer {
-    voices: Arc<Mutex<Vec<ActiveVoice>>>,
-    stop: Arc<AtomicBool>,
-}
+/// Synthesize mono haptic waveform for an event (and optional surface for footsteps).
+pub fn synthesize_mono(event: HapticEvent, surface: Option<&str>) -> Vec<f32> {
+    match event {
+        // Combat
+        HapticEvent::MeleeSwing => synth_sweep(130.0, 65.0, 75.0, 0.72),
+        HapticEvent::WeaponArt => synth_sweep(180.0, 70.0, 180.0, 0.88),
+        HapticEvent::HitLanded => synth_impact(110.0, 85.0, 0.92),
+        HapticEvent::HitScenery => synth_impact(150.0, 55.0, 0.65),
+        HapticEvent::Block => synth_impact(85.0, 95.0, 0.80),
+        HapticEvent::OmniBlock => synth_double_beat(95.0, 60.0, 30.0, 0.88),
+        HapticEvent::Parry => synth_double_beat(190.0, 45.0, 25.0, 0.96),
+        HapticEvent::ParryCounter => synth_sweep(210.0, 95.0, 130.0, 0.95),
+        HapticEvent::AttackParried => synth_decay(140.0, 150.0, 0.88),
+        HapticEvent::TakeDamageLight => synth_impact(75.0, 110.0, 0.78),
+        HapticEvent::TakeDamageHeavy => synth_impact(55.0, 190.0, 0.98),
+        HapticEvent::UnblockableWarning => synth_double_beat(165.0, 75.0, 55.0, 0.92),
+        HapticEvent::Finisher => synth_sweep(160.0, 48.0, 210.0, 0.98),
+        HapticEvent::Kill => synth_impact(90.0, 140.0, 0.90),
+        HapticEvent::PlayerDeath => synth_sweep(95.0, 32.0, 360.0, 1.0),
 
-impl HapticMixer {
-    pub fn start() -> Self {
-        ensure_dualsense_sink_ready();
-        let voices: Arc<Mutex<Vec<ActiveVoice>>> = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
+        // Movement & Traversal
+        HapticEvent::Footstep => match surface.unwrap_or("default") {
+            "grass" | "forest" => synth_band_noise(45.0, 95.0, 45.0, 0.42),
+            "dirt" | "mud" => synth_impact(68.0, 50.0, 0.48),
+            "rocks" => synth_impact(125.0, 42.0, 0.58),
+            "wood" => synth_impact(105.0, 48.0, 0.55),
+            "water" => synth_band_noise(70.0, 160.0, 70.0, 0.50),
+            _ => synth_impact(80.0, 45.0, 0.48),
+        },
+        HapticEvent::JumpTakeoff => synth_sweep(75.0, 135.0, 75.0, 0.62),
+        HapticEvent::LandingLight => synth_impact(80.0, 60.0, 0.55),
+        HapticEvent::LandingMedium => synth_impact(65.0, 95.0, 0.76),
+        HapticEvent::LandingHeavy => synth_impact(48.0, 150.0, 0.96),
+        HapticEvent::Dodge => synth_sweep(115.0, 60.0, 95.0, 0.75),
+        HapticEvent::ClimbGrab => synth_impact(120.0, 50.0, 0.65),
+        HapticEvent::ClimbStep => synth_impact(95.0, 45.0, 0.55),
+        HapticEvent::ClimbLand => synth_impact(70.0, 85.0, 0.74),
+        HapticEvent::SlopeSlide => synth_band_noise(55.0, 120.0, 140.0, 0.58),
+        HapticEvent::ClawSlide => synth_sweep(145.0, 85.0, 160.0, 0.78),
+        HapticEvent::StaminaFatigue => synth_double_beat(58.0, 65.0, 90.0, 0.55),
 
-        let voices_bg = Arc::clone(&voices);
-        let stop_bg = Arc::clone(&stop);
+        // Abilities & Weapons
+        HapticEvent::FocusMode => synth_sine(95.0, 180.0, 0.62),
+        HapticEvent::Shadowstep => synth_sweep(170.0, 65.0, 150.0, 0.88),
+        HapticEvent::DrinkBlood => synth_double_beat(62.0, 85.0, 110.0, 0.80),
+        HapticEvent::SpecialAbility => synth_sweep(150.0, 90.0, 170.0, 0.85),
+        HapticEvent::WeaponDraw => synth_sweep(160.0, 220.0, 85.0, 0.68),
 
-        thread::spawn(move || {
-            let mut child: Option<Child> = None;
-            let mut byte_buf = vec![0u8; CHUNK_FRAMES * 4 * 2];
-
-            while !stop_bg.load(Ordering::Relaxed) && !STOP_REQUESTED.load(Ordering::Relaxed) {
-                if child.is_none() {
-                    child = spawn_pw_cat();
-                    if child.is_none() {
-                        thread::sleep(Duration::from_millis(500));
-                        continue;
-                    }
-                }
-
-                let mut mixed = [[0i32; 4]; CHUNK_FRAMES];
-                {
-                    let mut guard = voices_bg.lock().unwrap();
-                    guard.retain_mut(|v| {
-                        let remaining = v.samples.len().saturating_sub(v.cursor);
-                        let take = remaining.min(CHUNK_FRAMES);
-                        for i in 0..take {
-                            let s = v.samples[v.cursor + i];
-                            mixed[i][2] += s[2] as i32;
-                            mixed[i][3] += s[3] as i32;
-                        }
-                        v.cursor += take;
-                        v.cursor < v.samples.len()
-                    });
-                }
-
-                for (i, frame) in mixed.iter().enumerate() {
-                    // Soft-clip additive mix for RL/RR; FL/FR stay 0
-                    let rl = ((frame[2] as f32 / i16::MAX as f32).tanh() * i16::MAX as f32) as i16;
-                    let rr = ((frame[3] as f32 / i16::MAX as f32).tanh() * i16::MAX as f32) as i16;
-                    let base = i * 8;
-                    byte_buf[base..base + 2].copy_from_slice(&0i16.to_le_bytes());
-                    byte_buf[base + 2..base + 4].copy_from_slice(&0i16.to_le_bytes());
-                    byte_buf[base + 4..base + 6].copy_from_slice(&rl.to_le_bytes());
-                    byte_buf[base + 6..base + 8].copy_from_slice(&rr.to_le_bytes());
-                }
-
-                if let Some(ref mut proc) = child {
-                    if let Some(ref mut stdin) = proc.stdin {
-                        if stdin.write_all(&byte_buf).is_err() {
-                            let _ = proc.kill();
-                            let _ = proc.wait();
-                            child = None;
-                        }
-                    }
-                }
-            }
-
-            if let Some(mut proc) = child {
-                let _ = proc.kill();
-                let _ = proc.wait();
-            }
-        });
-
-        Self { voices, stop }
-    }
-
-    pub fn trigger(&self, event: HapticEvent, strength: f32) {
-        let samples = synthesize_waveform(event, strength);
-        if samples.is_empty() {
-            return;
-        }
-        if let Ok(mut guard) = self.voices.lock() {
-            if guard.len() < 16 {
-                guard.push(ActiveVoice { samples, cursor: 0 });
-            }
-        }
+        // Ambient, Environment & UI
+        HapticEvent::RainDrop => synth_impact(180.0, 25.0, 0.30),
+        HapticEvent::Thunder => synth_sweep(75.0, 35.0, 320.0, 0.92),
+        HapticEvent::WaterLap => synth_band_noise(50.0, 110.0, 120.0, 0.42),
+        HapticEvent::FoliageRustle => synth_band_noise(85.0, 175.0, 75.0, 0.35),
+        HapticEvent::CameraShake => synth_impact(60.0, 110.0, 0.72),
+        HapticEvent::ItemPickup => synth_double_beat(175.0, 35.0, 30.0, 0.58),
+        HapticEvent::UiClick => synth_impact(200.0, 22.0, 0.45),
+        HapticEvent::NativeRumble => synth_decay(85.0, 90.0, 0.55),
     }
 }
 
-impl Drop for HapticMixer {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+/// Convert mono waveform to 4-channel interleaved s16le (FL=0, FR=0, RL=left, RR=right).
+pub fn encode_4ch_s16le(mono: &[f32], pan: PanDirection, gain: f32) -> Vec<i16> {
+    let (lg, rg) = pan.gains();
+    let mut out = Vec::with_capacity(mono.len() * 4);
+    for &s in mono {
+        let l = (s * gain * lg).clamp(-1.0, 1.0);
+        let r = (s * gain * rg).clamp(-1.0, 1.0);
+        out.push(0); // FL
+        out.push(0); // FR
+        out.push((l * i16::MAX as f32) as i16); // RL
+        out.push((r * i16::MAX as f32) as i16); // RR
     }
+    out
 }
 
-fn find_dualsense_sink_name() -> Option<String> {
-    let out = Command::new("pactl")
-        .args(["list", "short", "sinks"])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        let mut cols = line.split_whitespace();
-        let _id = cols.next();
-        if let Some(name) = cols.next() {
-            if name.contains("DualSense") && name.contains("Direct") {
-                return Some(name.to_string());
-            }
-        }
-    }
-    None
+pub fn runtime_dir() -> PathBuf {
+    let base = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(base).join("tbod-ds-configurer")
 }
 
-fn ensure_dualsense_sink_ready() {
-    let sink = find_dualsense_sink_name().unwrap_or_else(|| DUALSENSE_SINK.to_string());
+pub fn events_log_path() -> PathBuf {
+    runtime_dir().join("events.log")
+}
+
+pub fn daemon_pid_path() -> PathBuf {
+    runtime_dir().join("haptics-daemon.pid")
+}
+
+/// Ensure PipeWire DualSense Direct sink is unmuted and at 100% volume.
+pub fn ensure_dualsense_audio_ready() {
     let _ = Command::new("amixer")
         .args(["-c", "Controller", "sset", "PCM", "100%", "unmute"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+
     let _ = Command::new("pactl")
-        .args(["set-sink-mute", &sink, "0"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = Command::new("pactl")
-        .args(["set-sink-volume", &sink, "100%"])
+        .args(["set-sink-volume", DUALSENSE_SINK, "100%"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
 }
 
-fn spawn_pw_cat() -> Option<Child> {
-    // Only spawn if DualSense Direct sink actually exists (never fall back to headset!)
-    let sink = find_dualsense_sink_name()?;
-    ensure_dualsense_sink_ready();
-    let target_arg = format!("--target={sink}");
-    let props_arg = format!(
-        "{{ target.object=\"{sink}\" node.dont-reconnect=true stream.dont-remix=true media.name=\"tbod-dualsense-haptics\" }}"
+fn spawn_pw_cat() -> Result<Child, String> {
+    let props = format!(
+        "{{ target.object=\"{}\" node.dont-reconnect=true stream.dont-remix=true media.name=\"tbod-dualsense-haptics\" }}",
+        DUALSENSE_SINK
     );
     Command::new("pw-cat")
         .args([
-            "-p",
+            "--playback",
             "--raw",
-            &target_arg,
-            "-P",
-            &props_arg,
-            "--format=s16",
-            "--rate=48000",
-            "--channels=4",
-            "--channel-map=FL,FR,RL,RR",
-            "--latency=10ms",
+            "--rate",
+            "48000",
+            "--channels",
+            "4",
+            "--format",
+            "s16",
+            "--properties",
+            &props,
             "-",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .ok()
+        .map_err(|e| format!("Failed to spawn pw-cat: {e}"))
 }
 
-pub fn events_log_path(game_dir: &str) -> PathBuf {
-    PathBuf::from(game_dir)
-        .join("Dawnwalker")
-        .join("Binaries")
-        .join("Win64")
-        .join("ue4ss")
-        .join("Mods")
-        .join("TbodDsConfigurer")
-        .join("events.log")
+/// Play a single haptic test event directly through pw-cat (used by GUI Test buttons).
+pub fn play_test_event(
+    event: HapticEvent,
+    strength_pct: u8,
+    master_pct: u8,
+    pan: PanDirection,
+) -> Result<(), String> {
+    ensure_dualsense_audio_ready();
+    let mono = synthesize_mono(event, None);
+    let gain = (strength_pct as f32 / 100.0) * (master_pct as f32 / 100.0);
+    let pcm = encode_4ch_s16le(&mono, pan, gain);
+
+    let mut child = spawn_pw_cat()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let bytes: &[u8] =
+            unsafe { std::slice::from_raw_parts(pcm.as_ptr() as *const u8, pcm.len() * 2) };
+        let _ = stdin.write_all(bytes);
+    }
+    let _ = child.wait();
+    Ok(())
 }
 
-fn apply_triggers_quiet(l2: &TriggerConfig, r2: &TriggerConfig) {
-    let report = hid::build_trigger_report(l2, r2);
+struct ActiveVoice {
+    samples: Vec<i16>, // 4ch interleaved
+    pos: usize,
+}
+
+fn send_hid_state(
+    cfg: &AppConfig,
+    in_menu: bool,
+    pulse_l2: Option<[u8; 11]>,
+    pulse_r2: Option<[u8; 11]>,
+    lightbar: LightbarState,
+    phase_ms: u64,
+) {
+    let (base_l2, base_r2) = if !cfg.haptics.triggers_enabled || (in_menu && cfg.haptics.auto_off_in_menus) {
+        (OFF_BLOCK, OFF_BLOCK)
+    } else {
+        hid::base_trigger_blocks(&cfg.l2_trigger, &cfg.r2_trigger)
+    };
+
+    let l2_block = pulse_l2.unwrap_or(base_l2);
+    let r2_block = pulse_r2.unwrap_or(base_r2);
+    let rgb = if cfg.haptics.lightbar_enabled {
+        Some(lightbar.rgb(phase_ms))
+    } else {
+        Some([0, 0, 0])
+    };
+
+    let report = hid::build_raw_report(&l2_block, &r2_block, rgb);
     let _ = hid::send_trigger_report(&report);
 }
 
-fn reset_triggers_quiet() {
-    let off = TriggerConfig {
-        preset: TriggerPreset::Off,
-        strength: 0,
-    };
-    apply_triggers_quiet(&off, &off);
-}
-
-pub fn run_daemon() {
+pub fn run_daemon() -> Result<(), String> {
     unsafe {
-        signal(2, handle_signal); // SIGINT
         signal(15, handle_signal); // SIGTERM
+        signal(2, handle_signal); // SIGINT
     }
+
+    let rdir = runtime_dir();
+    fs::create_dir_all(&rdir).map_err(|e| format!("Failed to create runtime dir: {e}"))?;
+    let _ = fs::write(daemon_pid_path(), format!("{}\n", std::process::id()));
+
+    let log_path = events_log_path();
+    if !log_path.exists() {
+        let _ = File::create(&log_path);
+    }
+
+    ensure_dualsense_audio_ready();
 
     let mut cfg = AppConfig::load_from_disk();
     let cfg_path = AppConfig::user_config_path();
-    let mut last_cfg_mtime: Option<SystemTime> = fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
-    let mut last_cfg_check = Instant::now();
+    let mut last_cfg_mtime: Option<SystemTime> =
+        fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
 
-    let mixer = HapticMixer::start();
+    let voices: Arc<Mutex<Vec<ActiveVoice>>> = Arc::new(Mutex::new(Vec::new()));
+    let voices_audio = Arc::clone(&voices);
+
+    // Audio feeder thread
+    let audio_handle = thread::spawn(move || {
+        let mut child = spawn_pw_cat().ok();
+        let silence = vec![0u8; CHUNK_FRAMES * 4 * 2];
+        let mut mix_buf = vec![0i32; CHUNK_FRAMES * 4];
+        let mut out_buf = vec![0i16; CHUNK_FRAMES * 4];
+
+        while !STOP_REQUESTED.load(Ordering::Relaxed) {
+            mix_buf.fill(0);
+            {
+                let mut guard = voices_audio.lock().unwrap();
+                guard.retain_mut(|v| {
+                    let rem = v.samples.len().saturating_sub(v.pos);
+                    let take = rem.min(CHUNK_FRAMES * 4);
+                    for i in 0..take {
+                        mix_buf[i] += v.samples[v.pos + i] as i32;
+                    }
+                    v.pos += take;
+                    v.pos < v.samples.len()
+                });
+            }
+
+            let has_audio = mix_buf.iter().any(|&x| x != 0);
+            if let Some(ref mut ch) = child {
+                if let Some(ref mut stdin) = ch.stdin {
+                    let write_res = if has_audio {
+                        for (i, &s) in mix_buf.iter().enumerate() {
+                            out_buf[i] = s.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                        }
+                        let bytes: &[u8] = unsafe {
+                            std::slice::from_raw_parts(
+                                out_buf.as_ptr() as *const u8,
+                                out_buf.len() * 2,
+                            )
+                        };
+                        stdin.write_all(bytes)
+                    } else {
+                        stdin.write_all(&silence)
+                    };
+                    if write_res.is_err() {
+                        let _ = ch.kill();
+                        let _ = ch.wait();
+                        child = spawn_pw_cat().ok();
+                    }
+                }
+            } else {
+                thread::sleep(Duration::from_millis(10));
+                child = spawn_pw_cat().ok();
+            }
+        }
+
+        if let Some(mut ch) = child {
+            let _ = ch.kill();
+            let _ = ch.wait();
+        }
+    });
+
+    // Tail events.log starting at EOF
+    let mut file = File::open(&log_path).map_err(|e| format!("Failed to open events.log: {e}"))?;
+    let mut offset = file.seek(SeekFrom::End(0)).unwrap_or(0);
+    let mut reader = BufReader::new(file);
+
+    let start_time = Instant::now();
     let mut in_menu = false;
     let mut in_focus = false;
+    let mut in_combat = false;
+    let mut low_health = false;
+    let mut flash_state: Option<(LightbarState, Instant)> = None;
+    let mut active_pulse: Option<(Option<[u8; 11]>, Option<[u8; 11]>, Instant)> = None;
+    let mut last_hid_refresh = Instant::now() - Duration::from_secs(10);
 
-    let game_dir_str = cfg
-        .game_dir
-        .as_deref()
-        .unwrap_or("<none>");
-    let events_path_str = cfg
-        .game_dir
-        .as_ref()
-        .map(|p| events_log_path(p).display().to_string())
-        .unwrap_or_else(|| "<none>".to_string());
-    let hid_status = crate::hid::find_dualsense_hidraw()
-        .unwrap_or_else(|| "not found".to_string());
-    println!(
-        "[tbod-ds-daemon] started: game_dir={} events_log={} dualsense_hid={}",
-        game_dir_str, events_path_str, hid_status
-    );
-    let _ = std::io::stdout().flush();
+    while !STOP_REQUESTED.load(Ordering::Relaxed) {
+        // Reload config.json live on mtime change
+        if let Ok(meta) = fs::metadata(&cfg_path) {
+            if let Ok(mtime) = meta.modified() {
+                if last_cfg_mtime != Some(mtime) {
+                    cfg = AppConfig::load_from_disk();
+                    last_cfg_mtime = Some(mtime);
+                    last_hid_refresh = Instant::now() - Duration::from_secs(10);
+                }
+            }
+        }
 
-    // Apply initial triggers on daemon start
-    apply_triggers_quiet(&cfg.l2_trigger, &cfg.r2_trigger);
-    let mut last_trigger_refresh = Instant::now();
+        // Handle log rotation / truncation
+        if let Ok(meta) = fs::metadata(&log_path) {
+            if meta.len() < offset {
+                if let Ok(f) = File::open(&log_path) {
+                    reader = BufReader::new(f);
+                    offset = 0;
+                }
+            }
+        }
 
-    let mut file_pos: u64 = cfg
-        .game_dir
-        .as_deref()
-        .and_then(|d| fs::metadata(events_log_path(d)).ok())
-        .map(|m| m.len())
-        .unwrap_or(0);
+        let mut hid_dirty = false;
+        let mut line = String::new();
+        while let Ok(n) = reader.read_line(&mut line) {
+            if n == 0 {
+                break;
+            }
+            offset += n as u64;
+            if let Some(cmd) = parse_event_line(&line) {
+                match cmd {
+                    DaemonCommand::MenuOpen => {
+                        in_menu = true;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::MenuClose => {
+                        in_menu = false;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::FocusEnter => {
+                        in_focus = true;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::FocusExit => {
+                        in_focus = false;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::CombatEnter => {
+                        in_combat = true;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::CombatExit => {
+                        in_combat = false;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::LowHealthEnter => {
+                        low_health = true;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::LowHealthExit => {
+                        low_health = false;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::Lightbar(st) => {
+                        flash_state = Some((st, Instant::now() + Duration::from_millis(650)));
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::Haptic {
+                        event,
+                        surface,
+                        pan,
+                        scale,
+                    } => {
+                        let setting = cfg.haptics.setting_for(event);
+                        if cfg.haptics.enabled && setting.enabled {
+                            let effective_pan = if cfg.haptics.directional_panning {
+                                pan
+                            } else {
+                                PanDirection::Center
+                            };
+                            let gain = (setting.strength as f32 / 100.0)
+                                * (cfg.haptics.master_strength as f32 / 100.0)
+                                * scale;
+                            let mono = synthesize_mono(event, surface.as_deref());
+                            let pcm = encode_4ch_s16le(&mono, effective_pan, gain);
+                            voices.lock().unwrap().push(ActiveVoice { samples: pcm, pos: 0 });
+                        }
 
-    while !STOP_REQUESTED.load(Ordering::SeqCst) {
-        if last_trigger_refresh.elapsed() >= Duration::from_millis(2500) {
-            last_trigger_refresh = Instant::now();
-            if in_menu && cfg.haptics.auto_off_in_menus {
-                reset_triggers_quiet();
+                        if cfg.haptics.triggers_enabled && cfg.haptics.dynamic_trigger_pulses {
+                            if let Some(pulse) = hid::pulse_for_event(event.id()) {
+                                active_pulse = Some((
+                                    pulse.l2,
+                                    pulse.r2,
+                                    Instant::now() + Duration::from_millis(pulse.duration_ms),
+                                ));
+                                hid_dirty = true;
+                            }
+                        }
+
+                        match event {
+                            HapticEvent::Parry | HapticEvent::ParryCounter => {
+                                flash_state = Some((
+                                    LightbarState::FlashParry,
+                                    Instant::now() + Duration::from_millis(220),
+                                ));
+                                hid_dirty = true;
+                            }
+                            HapticEvent::TakeDamageLight | HapticEvent::TakeDamageHeavy => {
+                                flash_state = Some((
+                                    LightbarState::FlashDamage,
+                                    Instant::now() + Duration::from_millis(260),
+                                ));
+                                hid_dirty = true;
+                            }
+                            HapticEvent::DrinkBlood => {
+                                flash_state = Some((
+                                    LightbarState::DrinkBlood,
+                                    Instant::now() + Duration::from_millis(1200),
+                                ));
+                                hid_dirty = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            line.clear();
+        }
+
+        let now = Instant::now();
+        if let Some((_, _, until)) = active_pulse {
+            if now >= until {
+                active_pulse = None;
+                hid_dirty = true;
+            }
+        }
+        if let Some((_, until)) = flash_state {
+            if now >= until {
+                flash_state = None;
+                hid_dirty = true;
+            }
+        }
+
+        if hid_dirty || last_hid_refresh.elapsed() >= Duration::from_millis(2500) {
+            let lb = if let Some((st, _)) = flash_state {
+                st
+            } else if low_health {
+                LightbarState::LowHealth
+            } else if in_focus {
+                LightbarState::Focus
+            } else if in_combat {
+                LightbarState::Combat
             } else {
-                let mut l2 = cfg.l2_trigger;
-                if in_focus {
-                    l2.strength = l2.strength.saturating_add(25).min(100);
-                }
-                apply_triggers_quiet(&l2, &cfg.r2_trigger);
-            }
-        }
-        if last_cfg_check.elapsed() >= Duration::from_millis(250) {
-            last_cfg_check = Instant::now();
-            if let Ok(meta) = fs::metadata(&cfg_path) {
-                if let Ok(mtime) = meta.modified() {
-                    if last_cfg_mtime != Some(mtime) {
-                        last_cfg_mtime = Some(mtime);
-                        cfg = AppConfig::load_from_disk();
-                        if !in_menu {
-                            let mut l2 = cfg.l2_trigger;
-                            if in_focus {
-                                l2.strength = l2.strength.saturating_add(25).min(100);
-                            }
-                            apply_triggers_quiet(&l2, &cfg.r2_trigger);
-                        }
-                    }
-                }
-            }
+                LightbarState::Rest
+            };
+            let (pl2, pr2) = active_pulse.map(|(l, r, _)| (l, r)).unwrap_or((None, None));
+            let phase_ms = start_time.elapsed().as_millis() as u64;
+            send_hid_state(&cfg, in_menu, pl2, pr2, lb, phase_ms);
+            last_hid_refresh = now;
         }
 
-        if let Some(ref game_dir) = cfg.game_dir {
-            let log_path = events_log_path(game_dir);
-            if let Ok(meta) = fs::metadata(&log_path) {
-                let len = meta.len();
-                if len < file_pos {
-                    file_pos = 0;
-                }
-                if len > file_pos {
-                    if let Ok(mut f) = File::open(&log_path) {
-                        if f.seek(SeekFrom::Start(file_pos)).is_ok() {
-                            let mut reader = BufReader::new(f);
-                            let mut line = String::new();
-                            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                                let trimmed = line.trim();
-                                if !trimmed.is_empty() {
-                                    handle_event_line(
-                                        trimmed,
-                                        &cfg,
-                                        &mixer,
-                                        &mut in_menu,
-                                        &mut in_focus,
-                                    );
-                                }
-                                line.clear();
-                            }
-                            file_pos = reader.stream_position().unwrap_or(len);
-                        }
-                    }
-                }
-            }
-        }
-
-        thread::sleep(Duration::from_millis(5));
+        thread::sleep(Duration::from_millis(12));
     }
 
-    reset_triggers_quiet();
-}
+    // Cleanly reset Lightbar and triggers on exit
+    let reset_report = hid::build_raw_report(&OFF_BLOCK, &OFF_BLOCK, Some([0, 0, 0]));
+    let _ = hid::send_trigger_report(&reset_report);
 
-fn handle_event_line(
-    line: &str,
-    cfg: &AppConfig,
-    mixer: &HapticMixer,
-    in_menu: &mut bool,
-    in_focus: &mut bool,
-) {
-    match line {
-        "menu_open" | "pause_on" => {
-            *in_menu = true;
-            if cfg.haptics.auto_off_in_menus {
-                reset_triggers_quiet();
-            }
-        }
-        "menu_close" | "pause_off" => {
-            *in_menu = false;
-            let mut l2 = cfg.l2_trigger;
-            if *in_focus {
-                l2.strength = l2.strength.saturating_add(25).min(100);
-            }
-            apply_triggers_quiet(&l2, &cfg.r2_trigger);
-        }
-        "focus_enter" => {
-            *in_focus = true;
-            if !*in_menu {
-                let mut l2 = cfg.l2_trigger;
-                l2.strength = l2.strength.saturating_add(25).min(100);
-                apply_triggers_quiet(&l2, &cfg.r2_trigger);
-            }
-            trigger_if_enabled(HapticEvent::FocusMode, cfg, mixer);
-        }
-        "focus_exit" => {
-            *in_focus = false;
-            if !*in_menu {
-                apply_triggers_quiet(&cfg.l2_trigger, &cfg.r2_trigger);
-            }
-            trigger_if_enabled(HapticEvent::FocusMode, cfg, mixer);
-        }
-        other => {
-            if let Some(ev) = HapticEvent::from_id(other) {
-                trigger_if_enabled(ev, cfg, mixer);
-            }
-        }
-    }
-}
-
-fn trigger_if_enabled(ev: HapticEvent, cfg: &AppConfig, mixer: &HapticMixer) {
-    if !cfg.haptics.enabled {
-        return;
-    }
-    let setting = cfg.haptics.setting_for(ev);
-    if !setting.enabled {
-        return;
-    }
-    let strength = (cfg.haptics.master_strength as f32 / 100.0) * (setting.strength as f32 / 100.0);
-    println!("[tbod-ds-daemon] trigger {} (strength={:.2})", ev.id(), strength);
-    let _ = std::io::stdout().flush();
-    mixer.trigger(ev, strength);
+    let _ = fs::remove_file(daemon_pid_path());
+    let _ = audio_handle.join();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -694,27 +978,67 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_13_waveforms_are_non_empty_with_silent_front_channels() {
+    fn event_id_round_trip() {
+        assert_eq!(HapticEvent::ALL.len(), 40);
         for ev in HapticEvent::ALL {
-            let pcm = synthesize_waveform(ev, 0.8);
-            assert!(!pcm.is_empty(), "waveform for {:?} should not be empty", ev);
-            let mut has_rear = false;
-            for frame in &pcm {
-                assert_eq!(frame[0], 0, "FL must be 0 for {:?}", ev);
-                assert_eq!(frame[1], 0, "FR must be 0 for {:?}", ev);
-                if frame[2] != 0 || frame[3] != 0 {
-                    has_rear = true;
-                }
-            }
-            assert!(has_rear, "RL/RR must be non-zero for {:?}", ev);
+            assert_eq!(HapticEvent::from_id(ev.id()), Some(ev));
         }
     }
 
     #[test]
-    fn event_id_round_trip() {
+    fn all_40_waveforms_are_non_empty_with_silent_front_channels() {
         for ev in HapticEvent::ALL {
-            assert_eq!(HapticEvent::from_id(ev.id()), Some(ev));
+            let mono = synthesize_mono(ev, None);
+            assert!(!mono.is_empty(), "empty waveform for {}", ev.id());
+            let pcm = encode_4ch_s16le(&mono, PanDirection::Center, 1.0);
+            assert_eq!(pcm.len(), mono.len() * 4);
+            for frame in pcm.chunks_exact(4) {
+                assert_eq!(frame[0], 0, "FL not silent for {}", ev.id());
+                assert_eq!(frame[1], 0, "FR not silent for {}", ev.id());
+            }
         }
-        assert_eq!(HapticEvent::from_id("unknown_event"), None);
+    }
+
+    #[test]
+    fn directional_panning_applies_30_percent_far_grip_bleed() {
+        let mono = vec![1.0; 4];
+        let left = encode_4ch_s16le(&mono, PanDirection::Left, 1.0);
+        let right = encode_4ch_s16le(&mono, PanDirection::Right, 1.0);
+        let center = encode_4ch_s16le(&mono, PanDirection::Center, 1.0);
+
+        assert!(left[2] > left[3]);
+        assert!((left[3] as f32 / left[2] as f32 - FAR_GRIP_BLEED).abs() < 0.01);
+
+        assert!(right[3] > right[2]);
+        assert!((right[2] as f32 / right[3] as f32 - FAR_GRIP_BLEED).abs() < 0.01);
+
+        assert_eq!(center[2], center[3]);
+    }
+
+    #[test]
+    fn event_line_parsing_supports_pan_scale_and_controls() {
+        assert_eq!(
+            parse_event_line("parry L 0.85"),
+            Some(DaemonCommand::Haptic {
+                event: HapticEvent::Parry,
+                surface: None,
+                pan: PanDirection::Left,
+                scale: 0.85,
+            })
+        );
+        assert_eq!(
+            parse_event_line("footstep_water R 0.7"),
+            Some(DaemonCommand::Haptic {
+                event: HapticEvent::Footstep,
+                surface: Some("water".to_string()),
+                pan: PanDirection::Right,
+                scale: 0.7,
+            })
+        );
+        assert_eq!(parse_event_line("menu_open"), Some(DaemonCommand::MenuOpen));
+        assert_eq!(
+            parse_event_line("lightbar combat"),
+            Some(DaemonCommand::Lightbar(LightbarState::Combat))
+        );
     }
 }

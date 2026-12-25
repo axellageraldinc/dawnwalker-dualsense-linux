@@ -518,9 +518,9 @@ ExecuteWithDelay(4000, function()
             local val = Intensity and Intensity:get() or 0.5
             if type(val) == "number" and val > 0.05 then
                 if val >= 0.7 then
-                    emit_event("take_damage", 0.14)
+                    emit_event("take_damage_heavy", 0.14)
                 elseif val >= 0.35 then
-                    emit_event("hit_impact", 0.10)
+                    emit_event("hit_landed", 0.10)
                 else
                     emit_event("melee_swing", 0.10)
                 end
@@ -559,11 +559,11 @@ ExecuteWithDelay(4000, function()
 
         -- 4. Engine.Character native C++ movement hooks (jump / land)
         register_safe_hook("/Script/Engine.Character:Jump", function()
-            emit_event("jump_land", 0.15)
+            emit_event("jump_takeoff", 0.15)
         end)
 
         register_safe_hook("/Script/Engine.Character:OnLanded", function()
-            emit_event("jump_land", 0.15)
+            emit_event("landing_light", 0.15)
         end)
 
         -- 5. Pause state (auto-relaxes L2/R2 adaptive triggers in menus)
@@ -580,18 +580,54 @@ ExecuteWithDelay(4000, function()
             local name = m:GetFName():ToString()
             if string.find(name, "_Parry_", 1, true) or string.find(name, "ParryReaction", 1, true) then
                 emit_event("parry", 0.12)
-            elseif string.find(name, "_Block_", 1, true) or string.find(name, "OmniBlock", 1, true) then
+            elseif string.find(name, "OmniBlock", 1, true) then
+                emit_event("omni_block", 0.10)
+            elseif string.find(name, "_Block_", 1, true) then
                 emit_event("block", 0.10)
-            elseif string.find(name, "HitHeavy", 1, true) or string.find(name, "_Hit_", 1, true) then
-                emit_event("take_damage", 0.14)
-            elseif string.find(name, "_AA_", 1, true) or string.find(name, "_Attack_", 1, true) or string.find(name, "Finisher", 1, true) then
+            elseif string.find(name, "HitHeavy", 1, true) then
+                emit_event("take_damage_heavy", 0.14)
+            elseif string.find(name, "_Hit_", 1, true) then
+                emit_event("take_damage_light", 0.14)
+            elseif string.find(name, "Finisher", 1, true) then
+                emit_event("finisher", 0.20)
+            elseif string.find(name, "WeaponArt", 1, true) then
+                emit_event("weapon_art", 0.15)
+            elseif string.find(name, "_AA_", 1, true) or string.find(name, "_Attack_", 1, true) then
                 emit_event("melee_swing", 0.10)
             end
         end)
 
-        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:OnHitboxOverlap", function(self_comp)
+        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:OnHitboxOverlap", function(self_comp, OverlappedComp, OtherActor)
             if not is_player_component(self_comp) then return end
-            emit_event("hit_impact", 0.08)
+            local other = OtherActor and OtherActor:get()
+            if other and other:IsValid() and other:IsA("/Script/Engine.Pawn") then
+                emit_event("hit_landed", 0.08)
+            else
+                emit_event("hit_scenery", 0.08)
+            end
+        end)
+
+        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:OnCombatStarted", function(self_comp)
+            if not is_player_component(self_comp) then return end
+            emit_event("combat_enter", 0.10)
+        end)
+
+        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:OnCombatEnded", function(self_comp)
+            if not is_player_component(self_comp) then return end
+            emit_event("combat_exit", 0.10)
+        end)
+
+        register_safe_hook("/Script/DogwoodCombat.WoundContainerComponent:InflictWound", function(self_comp)
+            if not is_player_component(self_comp) then return end
+            emit_event("take_damage_heavy", 0.14)
+        end)
+
+        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:OnCharacterDied", function(self_comp)
+            if is_player_component(self_comp) then
+                emit_event("player_death", 0.50)
+            else
+                emit_event("kill", 0.15)
+            end
         end)
 
         register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:SetDesiredBlockState", function(self_comp)
@@ -624,28 +660,54 @@ ExecuteWithDelay(4000, function()
             emit_event("drink_blood", 0.25)
         end)
 
-        -- 8. Camera Shake Landings
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnDrinkBloodSubsystemBloodDrinkingStopped", function()
+            emit_event("lightbar rest", 0.10)
+        end)
+
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnClawRideStart", function()
+            emit_event("claw_slide", 0.20)
+        end)
+
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnIsPlayerVampireChanged", function()
+            emit_event("special_ability", 0.20)
+        end)
+
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnPlayerFormChanged", function()
+            emit_event("special_ability", 0.20)
+        end)
+
+        register_safe_hook("/Script/Dawnwalker.FallDamageComponent:DealFallDamage", function()
+            emit_event("landing_heavy", 0.20)
+        end)
+
+        -- 8. Camera Shake Landings & General Shakes
         register_safe_hook("/Script/Engine.PlayerController:ClientStartCameraShake", function(_self, ShakeClass)
             local sc = ShakeClass and ShakeClass:get()
             if sc and sc:IsValid() then
                 local name = sc:GetFName():ToString()
-                if string.find(name, "Landing", 1, true) then
-                    emit_event("jump_land", 0.15)
+                if string.find(name, "Landing_Heavy", 1, true) then
+                    emit_event("landing_heavy", 0.15)
+                elseif string.find(name, "Landing_Medium", 1, true) then
+                    emit_event("landing_medium", 0.15)
+                elseif string.find(name, "Landing", 1, true) then
+                    emit_event("landing_light", 0.15)
+                else
+                    emit_event("camera_shake", 0.15)
                 end
             end
         end)
 
         -- 9. GamepadVibrationSubsystem
         register_safe_hook("/Script/GamepadVibration.GamepadVibrationSubsystem:PlayVibration", function()
-            emit_event("hit_impact", 0.10)
+            emit_event("native_rumble", 0.10)
         end)
 
         register_safe_hook("/Script/GamepadVibration.GamepadVibrationSubsystem:PlayPresetVibration", function()
-            emit_event("hit_impact", 0.10)
+            emit_event("native_rumble", 0.10)
         end)
 
         register_safe_hook("/Script/GamepadVibration.GamepadVibrationSubsystem:PlayDataTableVibration", function()
-            emit_event("hit_impact", 0.10)
+            emit_event("native_rumble", 0.10)
         end)
 
         -- 10. Wwise Blueprint fallback hooks

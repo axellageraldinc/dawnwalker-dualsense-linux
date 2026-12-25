@@ -156,7 +156,11 @@ pub struct HapticEventSetting {
 pub struct HapticsConfig {
     pub enabled: bool,
     pub master_strength: u8,
+    pub triggers_enabled: bool,
+    pub dynamic_trigger_pulses: bool,
     pub auto_off_in_menus: bool,
+    pub lightbar_enabled: bool,
+    pub directional_panning: bool,
     pub events: BTreeMap<String, HapticEventSetting>,
 }
 
@@ -175,7 +179,11 @@ impl Default for HapticsConfig {
         Self {
             enabled: true,
             master_strength: 85,
+            triggers_enabled: true,
+            dynamic_trigger_pulses: true,
             auto_off_in_menus: true,
+            lightbar_enabled: true,
+            directional_panning: true,
             events,
         }
     }
