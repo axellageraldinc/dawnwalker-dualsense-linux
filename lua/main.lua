@@ -1,7 +1,7 @@
 -- TbodDsConfigurer: Arbitrary DualSense button remapper + Event-Driven DualSense Haptics bridge
 -- Reads remap rules from TbodDsConfigurer/config.json and applies them via UE 5.5
 -- RebelEnhancedInputUserSettings / RebelKeyProfile (plain Lua tables only for nested structs).
--- Emits generic gameplay & Wwise sound events to TbodDsConfigurer/events.log for the Rust daemon.
+-- Emits generic gameplay, ForceFeedback, AnimNotify, and UI events to TbodDsConfigurer/events.log.
 
 local MOD_NAME = "[TbodDsConfigurer]"
 
@@ -41,7 +41,7 @@ local function parse_json(str)
     local parse_value
 
     local function parse_string()
-        pos = pos + 1 -- skip opening quote
+        pos = pos + 1
         local out = {}
         while pos <= len do
             local c = str:sub(pos, pos)
@@ -80,7 +80,7 @@ local function parse_json(str)
     end
 
     local function parse_array()
-        pos = pos + 1 -- skip '['
+        pos = pos + 1
         local arr = {}
         skip_ws()
         if str:sub(pos, pos) == "]" then
@@ -104,7 +104,7 @@ local function parse_json(str)
     end
 
     local function parse_object()
-        pos = pos + 1 -- skip '{'
+        pos = pos + 1
         local obj = {}
         skip_ws()
         if str:sub(pos, pos) == "}" then
@@ -240,8 +240,6 @@ local function apply_remaps()
         if us:IsValid() then
             for _, prof in ipairs(all_profiles) do
                 if prof:IsValid() then
-                    -- 1. Snapshot ALL mapping names for every source button BEFORE calling MapPlayerKey,
-                    --    so arbitrary cycles / multi-way swaps never overwrite each other.
                     local snapshots = {}
                     local total_mappings = 0
                     for _, rule in ipairs(active_rules) do
@@ -266,7 +264,6 @@ local function apply_remaps()
                     end
 
                     if total_mappings > 0 then
-                        -- Extract FGameplayTag.TagName as a plain Lua table
                         local profile_tag_table = nil
                         local ok_tag, tag_str = pcall(function()
                             return prof.ProfileIdentifier.TagName:ToString()
@@ -275,7 +272,6 @@ local function apply_remaps()
                             profile_tag_table = { TagName = FName(tag_str) }
                         end
 
-                        -- 2. Apply all remaps using plain Lua tables only for nested structs
                         local applied = 0
                         for _, entry in ipairs(snapshots) do
                             for _, mapping_name in ipairs(entry.names) do
@@ -338,8 +334,8 @@ end
 -- ============================================================================
 
 local last_event_time = {}
-local sample_ak_seen = {}
-local sample_ak_count = 0
+local sample_seen = {}
+local sample_count = 0
 
 local function init_events_log()
     local f = io.open(EVENTS_LOG_PATH, "w")
@@ -370,17 +366,19 @@ local function emit_event(event_name, cooldown_sec)
     end
 end
 
-local function map_ak_event_name(raw_name)
+local function map_generic_name(raw_name)
     local s = string.lower(raw_name)
     if string.find(s, "draw", 1, true)
-        or string.find(s, "unsheathe", 1, true)
-        or string.find(s, "sheathe", 1, true)
+        or string.find(s, "unsheath", 1, true)
+        or string.find(s, "sheath", 1, true)
         or string.find(s, "holster", 1, true)
+        or string.find(s, "equip", 1, true)
     then
         return "weapon_draw", 0.15
     elseif string.find(s, "footstep", 1, true)
         or string.find(s, "fs_", 1, true)
         or string.find(s, "step", 1, true)
+        or string.find(s, "foot", 1, true)
     then
         return "footstep", 0.22
     elseif string.find(s, "ui_", 1, true)
@@ -394,8 +392,16 @@ local function map_ak_event_name(raw_name)
         or string.find(s, "deflect", 1, true)
     then
         return "parry", 0.12
-    elseif string.find(s, "block", 1, true) then
+    elseif string.find(s, "block", 1, true)
+        or string.find(s, "guard", 1, true)
+    then
         return "block", 0.10
+    elseif string.find(s, "damage", 1, true)
+        or string.find(s, "hurt", 1, true)
+        or string.find(s, "hitreact", 1, true)
+        or string.find(s, "hit_rec", 1, true)
+    then
+        return "take_damage", 0.15
     elseif string.find(s, "impact", 1, true)
         or string.find(s, "hit", 1, true)
         or string.find(s, "slash", 1, true)
@@ -427,29 +433,39 @@ local function map_ak_event_name(raw_name)
         or string.find(s, "jump", 1, true)
     then
         return "jump_land", 0.15
-    elseif string.find(s, "damage", 1, true)
-        or string.find(s, "hurt", 1, true)
-    then
-        return "take_damage", 0.15
     end
     return nil, 0
 end
 
-local function handle_ak_event(ak_event)
-    if not ak_event then return end
-    local ok_v, valid = pcall(function() return ak_event:IsValid() end)
-    if not ok_v or not valid then return end
-    local ok_n, name = pcall(function() return ak_event:GetFName():ToString() end)
-    if not ok_n or not name then return end
-
-    local mapped, cooldown = map_ak_event_name(name)
+local function handle_named_event(tag, name, fallback_event)
+    if not name or #name == 0 then return end
+    local mapped, cooldown = map_generic_name(name)
     if mapped then
         emit_event(mapped, cooldown)
-    elseif sample_ak_count < 12 and not sample_ak_seen[name] then
-        sample_ak_seen[name] = true
-        sample_ak_count = sample_ak_count + 1
-        print(string.format("%s [AkEvent sample] %s\n", MOD_NAME, name))
+    else
+        if fallback_event then
+            emit_event(fallback_event, 0.12)
+        end
+        if sample_count < 15 and not sample_seen[name] then
+            sample_seen[name] = true
+            sample_count = sample_count + 1
+            print(string.format("%s [%s sample] %s\n", MOD_NAME, tag, name))
+        end
     end
+end
+
+local function is_player_mesh(mesh_comp)
+    if not mesh_comp then return false end
+    local ok, is_player = pcall(function()
+        if not mesh_comp:IsValid() then return false end
+        local owner = mesh_comp:GetOwner()
+        if not owner or not owner:IsValid() then return false end
+        local oname = string.lower(owner:GetFullName())
+        return string.find(oname, "player", 1, true) ~= nil
+            or string.find(oname, "coen", 1, true) ~= nil
+            or string.find(oname, "hero", 1, true) ~= nil
+    end)
+    return ok and is_player
 end
 
 local function register_safe_hook(func_path, callback)
@@ -473,23 +489,76 @@ ExecuteWithDelay(4000, function()
         end)
         safe_apply_remaps()
 
-        -- Wwise / AkAudio hooks (1st arg in RegisterHook is always self!)
-        register_safe_hook("/Script/AkAudio.AkComponent:PostAkEvent", function(_self, AkEvent)
-            handle_ak_event(AkEvent and AkEvent:get())
+        -- 1. UE5 ForceFeedback hooks (captures every rumble/vibration asset played by the game)
+        register_safe_hook("/Script/Engine.PlayerController:ClientPlayForceFeedback_Internal", function(_self, ForceFeedbackEffect)
+            local eff = ForceFeedbackEffect and ForceFeedbackEffect:get()
+            if eff and eff:IsValid() then
+                handle_named_event("ForceFeedback", eff:GetFName():ToString(), "hit_impact")
+            end
         end)
 
-        register_safe_hook("/Script/AkAudio.AkGameplayStatics:PostEvent", function(_self, AkEvent)
-            handle_ak_event(AkEvent and AkEvent:get())
+        register_safe_hook("/Script/Engine.PlayerController:K2_ClientPlayForceFeedback", function(_self, ForceFeedbackEffect)
+            local eff = ForceFeedbackEffect and ForceFeedbackEffect:get()
+            if eff and eff:IsValid() then
+                handle_named_event("ForceFeedback", eff:GetFName():ToString(), "hit_impact")
+            end
         end)
 
-        register_safe_hook("/Script/AkAudio.AkGameplayStatics:PostEventAtLocation", function(_self, AkEvent)
-            handle_ak_event(AkEvent and AkEvent:get())
+        register_safe_hook("/Script/Engine.PlayerController:PlayDynamicForceFeedback", function(_self, Intensity)
+            local val = Intensity and Intensity:get() or 0.5
+            if type(val) == "number" and val > 0.05 then
+                if val >= 0.7 then
+                    emit_event("take_damage", 0.14)
+                elseif val >= 0.35 then
+                    emit_event("hit_impact", 0.10)
+                else
+                    emit_event("melee_swing", 0.10)
+                end
+            end
         end)
 
-        -- Pause state (auto-relaxes L2/R2 adaptive triggers in menus)
+        -- 2. UE5 AnimNotify hooks (player animations: sword draw, footsteps, swings, rolls, landings)
+        register_safe_hook("/Script/Engine.AnimNotify:Received_Notify", function(self_notify, MeshComp, Animation)
+            local mesh = MeshComp and MeshComp:get()
+            if not is_player_mesh(mesh) then return end
+            local n_name = self_notify and self_notify:IsValid() and self_notify:GetFName():ToString() or ""
+            local anim = Animation and Animation:get()
+            local a_name = anim and anim:IsValid() and anim:GetFName():ToString() or ""
+            local combined = n_name .. " " .. a_name
+            handle_named_event("AnimNotify", combined, nil)
+        end)
+
+        register_safe_hook("/Script/Engine.AnimNotifyState:Received_NotifyBegin", function(self_notify, MeshComp, Animation)
+            local mesh = MeshComp and MeshComp:get()
+            if not is_player_mesh(mesh) then return end
+            local n_name = self_notify and self_notify:IsValid() and self_notify:GetFName():ToString() or ""
+            local anim = Animation and Animation:get()
+            local a_name = anim and anim:IsValid() and anim:GetFName():ToString() or ""
+            local combined = n_name .. " " .. a_name
+            handle_named_event("AnimNotifyState", combined, nil)
+        end)
+
+        -- 3. CommonUI button click/hover micro-ticks
+        register_safe_hook("/Script/CommonUI.CommonButtonBase:BP_OnClicked", function()
+            emit_event("ui_click", 0.08)
+        end)
+
+        register_safe_hook("/Script/CommonUI.CommonButtonBase:BP_OnHovered", function()
+            emit_event("ui_click", 0.08)
+        end)
+
+        -- 4. Pause state (auto-relaxes L2/R2 adaptive triggers in menus)
         register_safe_hook("/Script/Engine.PlayerController:SetPaused", function(_self, bPaused)
             local paused = bPaused and bPaused:get()
             emit_event(paused and "menu_open" or "menu_close", 0.05)
+        end)
+
+        -- 5. Wwise Blueprint fallback hooks
+        register_safe_hook("/Script/AkAudio.AkGameplayStatics:PostEvent", function(_self, AkEvent)
+            local ev = AkEvent and AkEvent:get()
+            if ev and ev:IsValid() then
+                handle_named_event("AkEvent", ev:GetFName():ToString(), nil)
+            end
         end)
     end)
 end)
