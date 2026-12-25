@@ -426,26 +426,53 @@ impl Drop for HapticMixer {
     }
 }
 
+fn find_dualsense_sink_name() -> Option<String> {
+    let out = Command::new("pactl")
+        .args(["list", "short", "sinks"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let mut cols = line.split_whitespace();
+        let _id = cols.next();
+        if let Some(name) = cols.next() {
+            if name.contains("DualSense") && name.contains("Direct") {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn ensure_dualsense_sink_ready() {
+    let sink = find_dualsense_sink_name().unwrap_or_else(|| DUALSENSE_SINK.to_string());
     let _ = Command::new("pactl")
-        .args(["set-sink-mute", DUALSENSE_SINK, "0"])
+        .args(["set-sink-mute", &sink, "0"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
     let _ = Command::new("pactl")
-        .args(["set-sink-volume", DUALSENSE_SINK, "100%"])
+        .args(["set-sink-volume", &sink, "100%"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
 }
 
 fn spawn_pw_cat() -> Option<Child> {
-    let target_arg = format!("--target={DUALSENSE_SINK}");
+    // Only spawn if DualSense Direct sink actually exists (never fall back to headset!)
+    let sink = find_dualsense_sink_name()?;
+    ensure_dualsense_sink_ready();
+    let target_arg = format!("--target={sink}");
+    let props_arg = format!(
+        "target.object={sink} node.dont-reconnect=true stream.dont-remix=true media.name=tbod-dualsense-haptics"
+    );
     Command::new("pw-cat")
         .args([
             "-p",
             "--raw",
             &target_arg,
+            "-P",
+            &props_arg,
             "--format=s16",
             "--rate=48000",
             "--channels=4",
