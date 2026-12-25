@@ -17,24 +17,29 @@ enum ActiveTab {
     Triggers,
 }
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+
 pub struct TbodApp {
     config: AppConfig,
     game_dir_input: String,
     active_tab: ActiveTab,
     status_message: Option<(String, bool)>, // (text, is_error)
+    glyph_textures: HashMap<GlyphId, egui::TextureHandle>,
 }
 
 impl TbodApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        egui_extras::install_image_loaders(&cc.egui_ctx);
         apply_apple_light_theme(&cc.egui_ctx);
         let config = AppConfig::load_from_disk();
         let game_dir_input = config.game_dir.clone().unwrap_or_default();
+        let glyph_textures = load_steam_glyphs(&cc.egui_ctx);
         Self {
             config,
             game_dir_input,
             active_tab: ActiveTab::Remap,
             status_message: None,
+            glyph_textures,
         }
     }
 
@@ -85,46 +90,235 @@ fn card_frame() -> egui::Frame {
         .inner_margin(Margin::same(16))
 }
 
-fn ps_pill_color(btn: ButtonId) -> Color32 {
-    match btn {
-        ButtonId::Cross => Color32::from_rgb(0, 112, 224),
-        ButtonId::Circle => Color32::from_rgb(220, 68, 55),
-        ButtonId::Square => Color32::from_rgb(204, 72, 152),
-        ButtonId::Triangle => Color32::from_rgb(24, 158, 116),
-        _ => Color32::from_rgb(72, 72, 78),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum GlyphId {
+    L1,
+    L2,
+    R1,
+    R2,
+    Triangle,
+    Square,
+    Circle,
+    Cross,
+    DPadUp,
+    DPadDown,
+    DPadLeft,
+    DPadRight,
+    L3,
+    R3,
+    LStick,
+    RStick,
+}
+
+impl From<ButtonId> for GlyphId {
+    fn from(btn: ButtonId) -> Self {
+        match btn {
+            ButtonId::L1 => GlyphId::L1,
+            ButtonId::L2 => GlyphId::L2,
+            ButtonId::R1 => GlyphId::R1,
+            ButtonId::R2 => GlyphId::R2,
+            ButtonId::Triangle => GlyphId::Triangle,
+            ButtonId::Square => GlyphId::Square,
+            ButtonId::Circle => GlyphId::Circle,
+            ButtonId::Cross => GlyphId::Cross,
+            ButtonId::DPadUp => GlyphId::DPadUp,
+            ButtonId::DPadDown => GlyphId::DPadDown,
+            ButtonId::DPadLeft => GlyphId::DPadLeft,
+            ButtonId::DPadRight => GlyphId::DPadRight,
+            ButtonId::L3 => GlyphId::L3,
+            ButtonId::R3 => GlyphId::R3,
+        }
     }
 }
 
-const STICK_L_ICON: egui::ImageSource<'static> =
-    egui::include_image!("../assets/icons/playstation_stick_l.png");
-const STICK_R_ICON: egui::ImageSource<'static> =
-    egui::include_image!("../assets/icons/playstation_stick_r.png");
+impl GlyphId {
+    const ALL: [GlyphId; 16] = [
+        GlyphId::L1,
+        GlyphId::L2,
+        GlyphId::R1,
+        GlyphId::R2,
+        GlyphId::Triangle,
+        GlyphId::Square,
+        GlyphId::Circle,
+        GlyphId::Cross,
+        GlyphId::DPadUp,
+        GlyphId::DPadDown,
+        GlyphId::DPadLeft,
+        GlyphId::DPadRight,
+        GlyphId::L3,
+        GlyphId::R3,
+        GlyphId::LStick,
+        GlyphId::RStick,
+    ];
 
-fn button_image_source(btn: ButtonId) -> egui::ImageSource<'static> {
-    match btn {
-        ButtonId::Triangle => egui::include_image!("../assets/icons/playstation_button_color_triangle.png"),
-        ButtonId::Square => egui::include_image!("../assets/icons/playstation_button_color_square.png"),
-        ButtonId::Circle => egui::include_image!("../assets/icons/playstation_button_color_circle.png"),
-        ButtonId::Cross => egui::include_image!("../assets/icons/playstation_button_color_cross.png"),
-        ButtonId::DPadUp => egui::include_image!("../assets/icons/playstation_dpad_up.png"),
-        ButtonId::DPadDown => egui::include_image!("../assets/icons/playstation_dpad_down.png"),
-        ButtonId::DPadLeft => egui::include_image!("../assets/icons/playstation_dpad_left.png"),
-        ButtonId::DPadRight => egui::include_image!("../assets/icons/playstation_dpad_right.png"),
-        ButtonId::L1 => egui::include_image!("../assets/icons/playstation_trigger_l1.png"),
-        ButtonId::L2 => egui::include_image!("../assets/icons/playstation_trigger_l2.png"),
-        ButtonId::R1 => egui::include_image!("../assets/icons/playstation_trigger_r1.png"),
-        ButtonId::R2 => egui::include_image!("../assets/icons/playstation_trigger_r2.png"),
-        ButtonId::L3 => egui::include_image!("../assets/icons/playstation_button_l3.png"),
-        ButtonId::R3 => egui::include_image!("../assets/icons/playstation_button_r3.png"),
+    fn steam_filename(self) -> &'static str {
+        match self {
+            GlyphId::L1 => "ps5_l1_md.png",
+            GlyphId::L2 => "ps5_l2_md.png",
+            GlyphId::R1 => "ps5_r1_md.png",
+            GlyphId::R2 => "ps5_r2_md.png",
+            GlyphId::Triangle => "ps_button_triangle_md.png",
+            GlyphId::Square => "ps_button_square_md.png",
+            GlyphId::Circle => "ps_button_circle_md.png",
+            GlyphId::Cross => "ps_button_x_md.png",
+            GlyphId::DPadUp => "ps_dpad_up_md.png",
+            GlyphId::DPadDown => "ps_dpad_down_md.png",
+            GlyphId::DPadLeft => "ps_dpad_left_md.png",
+            GlyphId::DPadRight => "ps_dpad_right_md.png",
+            GlyphId::L3 => "shared_l3_md.png",
+            GlyphId::R3 => "shared_r3_md.png",
+            GlyphId::LStick => "shared_lstick_md.png",
+            GlyphId::RStick => "shared_rstick_md.png",
+        }
+    }
+
+    fn fallback_label(self) -> &'static str {
+        match self {
+            GlyphId::L1 => "L1",
+            GlyphId::L2 => "L2",
+            GlyphId::R1 => "R1",
+            GlyphId::R2 => "R2",
+            GlyphId::L3 => "L3",
+            GlyphId::R3 => "R3",
+            GlyphId::LStick => "L",
+            GlyphId::RStick => "R",
+            _ => "",
+        }
     }
 }
 
-fn draw_button_icon(ui: &mut egui::Ui, btn: ButtonId, size: f32) {
-    ui.add(egui::Image::new(button_image_source(btn)).fit_to_exact_size(egui::vec2(size, size)));
+fn find_steam_glyph_dir() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let candidates = [
+        home.join(".local/share/Steam/controller_base/images/api/dark"),
+        home.join(".steam/steam/controller_base/images/api/dark"),
+        home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam/controller_base/images/api/dark"),
+    ];
+    candidates.into_iter().find(|p| p.is_dir())
 }
 
-fn render_ps_pill(ui: &mut egui::Ui, btn: ButtonId) {
-    draw_button_icon(ui, btn, 24.0);
+fn load_steam_glyphs(ctx: &egui::Context) -> HashMap<GlyphId, egui::TextureHandle> {
+    let mut textures = HashMap::new();
+    let Some(dir) = find_steam_glyph_dir() else {
+        return textures;
+    };
+
+    for glyph in GlyphId::ALL {
+        let path = dir.join(glyph.steam_filename());
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(img) = image::load_from_memory(&bytes) else {
+            continue;
+        };
+        let rgba = img.to_rgba8();
+        let size = [rgba.width() as usize, rgba.height() as usize];
+        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+        let handle = ctx.load_texture(
+            format!("steam_glyph_{}", glyph.steam_filename()),
+            color_image,
+            egui::TextureOptions::LINEAR,
+        );
+        textures.insert(glyph, handle);
+    }
+
+    textures
+}
+
+fn draw_fallback_glyph(ui: &mut egui::Ui, glyph: GlyphId, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let fg = Color32::from_rgb(56, 56, 62);
+    let center = rect.center();
+    let r = size * 0.42;
+    let stroke = Stroke::new((size * 0.08).max(1.2), fg);
+
+    match glyph {
+        GlyphId::Circle => {
+            painter.circle_stroke(center, r, stroke);
+            painter.circle_stroke(center, r * 0.52, stroke);
+        }
+        GlyphId::Cross => {
+            painter.circle_stroke(center, r, stroke);
+            let d = r * 0.45;
+            painter.line_segment([center - egui::vec2(d, d), center + egui::vec2(d, d)], stroke);
+            painter.line_segment([center + egui::vec2(d, -d), center + egui::vec2(-d, d)], stroke);
+        }
+        GlyphId::Square => {
+            painter.circle_stroke(center, r, stroke);
+            let s = r * 0.45;
+            painter.rect_stroke(
+                egui::Rect::from_center_size(center, egui::vec2(s * 2.0, s * 2.0)),
+                CornerRadius::ZERO,
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+        }
+        GlyphId::Triangle => {
+            painter.circle_stroke(center, r, stroke);
+            let d = r * 0.5;
+            let pts = vec![
+                center + egui::vec2(0.0, -d),
+                center + egui::vec2(d * 0.87, d * 0.65),
+                center + egui::vec2(-d * 0.87, d * 0.65),
+            ];
+            painter.add(egui::Shape::closed_line(pts, stroke));
+        }
+        GlyphId::DPadUp | GlyphId::DPadDown | GlyphId::DPadLeft | GlyphId::DPadRight => {
+            let d = r * 0.65;
+            let pts = match glyph {
+                GlyphId::DPadUp => vec![
+                    center + egui::vec2(0.0, -d),
+                    center + egui::vec2(d * 0.85, d * 0.65),
+                    center + egui::vec2(-d * 0.85, d * 0.65),
+                ],
+                GlyphId::DPadDown => vec![
+                    center + egui::vec2(0.0, d),
+                    center + egui::vec2(d * 0.85, -d * 0.65),
+                    center + egui::vec2(-d * 0.85, -d * 0.65),
+                ],
+                GlyphId::DPadLeft => vec![
+                    center + egui::vec2(-d, 0.0),
+                    center + egui::vec2(d * 0.65, -d * 0.85),
+                    center + egui::vec2(d * 0.65, d * 0.85),
+                ],
+                _ => vec![
+                    center + egui::vec2(d, 0.0),
+                    center + egui::vec2(-d * 0.65, -d * 0.85),
+                    center + egui::vec2(-d * 0.65, d * 0.85),
+                ],
+            };
+            painter.add(egui::Shape::convex_polygon(pts, fg, Stroke::NONE));
+        }
+        _ => {
+            painter.rect_stroke(
+                rect.shrink(size * 0.08),
+                CornerRadius::same((size * 0.22) as u8),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            painter.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                glyph.fallback_label(),
+                egui::FontId::proportional((size * 0.42).max(8.0)),
+                fg,
+            );
+        }
+    }
+}
+
+fn draw_glyph_icon(
+    ui: &mut egui::Ui,
+    textures: &HashMap<GlyphId, egui::TextureHandle>,
+    glyph: GlyphId,
+    size: f32,
+) {
+    if let Some(tex) = textures.get(&glyph) {
+        ui.add(egui::Image::new((tex.id(), egui::vec2(size, size))));
+    } else {
+        draw_fallback_glyph(ui, glyph, size);
+    }
 }
 
 impl eframe::App for TbodApp {
@@ -291,7 +485,7 @@ impl TbodApp {
     fn render_remap_row(&mut self, ui: &mut egui::Ui, slot: ButtonId) {
         let assigned = self.config.assigned_button(slot);
         ui.horizontal(|ui| {
-            render_ps_pill(ui, assigned);
+            draw_glyph_icon(ui, &self.glyph_textures, assigned.into(), 24.0);
             ui.label(
                 RichText::new(slot.default_action())
                     .size(13.5)
@@ -305,7 +499,7 @@ impl TbodApp {
                     .show_ui(ui, |ui| {
                         for candidate in ButtonId::ALL {
                             ui.horizontal(|ui| {
-                                draw_button_icon(ui, candidate, 14.0);
+                                draw_glyph_icon(ui, &self.glyph_textures, candidate.into(), 18.0);
                                 let label = format!(
                                     "{} ({})",
                                     candidate.symbol(),
@@ -372,11 +566,11 @@ impl TbodApp {
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.add(egui::Image::new(STICK_L_ICON).fit_to_exact_size(egui::vec2(20.0, 20.0)));
+                        draw_glyph_icon(ui, &self.glyph_textures, GlyphId::LStick, 22.0);
                         ui.label(RichText::new("L Stick  ->  Movement").size(13.0).color(TEXT_PRIMARY));
                     });
                     ui.horizontal(|ui| {
-                        ui.add(egui::Image::new(STICK_R_ICON).fit_to_exact_size(egui::vec2(20.0, 20.0)));
+                        draw_glyph_icon(ui, &self.glyph_textures, GlyphId::RStick, 22.0);
                         ui.label(RichText::new("R Stick  ->  Camera").size(13.0).color(TEXT_PRIMARY));
                     });
                     ui.add_space(6.0);
