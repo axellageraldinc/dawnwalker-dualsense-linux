@@ -602,8 +602,25 @@ pub fn runtime_dir() -> PathBuf {
     PathBuf::from(base).join("tbod-ds-configurer")
 }
 
-pub fn events_log_path() -> PathBuf {
+pub fn events_log_path_for(game_dir: Option<&str>) -> PathBuf {
+    if let Some(dir) = game_dir {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir)
+                .join("Dawnwalker")
+                .join("Binaries")
+                .join("Win64")
+                .join("ue4ss")
+                .join("Mods")
+                .join("TbodDsConfigurer")
+                .join("events.log");
+        }
+    }
     runtime_dir().join("events.log")
+}
+
+pub fn events_log_path() -> PathBuf {
+    let cfg = AppConfig::load_from_disk();
+    events_log_path_for(cfg.game_dir.as_deref())
 }
 
 pub fn daemon_pid_path() -> PathBuf {
@@ -626,22 +643,23 @@ pub fn ensure_dualsense_audio_ready() {
 }
 
 fn spawn_pw_cat() -> Result<Child, String> {
+    let target_arg = format!("--target={DUALSENSE_SINK}");
     let props = format!(
         "{{ target.object=\"{}\" node.dont-reconnect=true stream.dont-remix=true media.name=\"tbod-dualsense-haptics\" }}",
         DUALSENSE_SINK
     );
     Command::new("pw-cat")
         .args([
-            "--playback",
+            "-p",
             "--raw",
-            "--rate",
-            "48000",
-            "--channels",
-            "4",
-            "--format",
-            "s16",
-            "--properties",
+            &target_arg,
+            "-P",
             &props,
+            "--format=s16",
+            "--rate=48000",
+            "--channels=4",
+            "--channel-map=FL,FR,RL,RR",
+            "--latency=10ms",
             "-",
         ])
         .stdin(Stdio::piped())
@@ -714,17 +732,22 @@ pub fn run_daemon() -> Result<(), String> {
     fs::create_dir_all(&rdir).map_err(|e| format!("Failed to create runtime dir: {e}"))?;
     let _ = fs::write(daemon_pid_path(), format!("{}\n", std::process::id()));
 
-    let log_path = events_log_path();
-    if !log_path.exists() {
-        let _ = File::create(&log_path);
-    }
-
-    ensure_dualsense_audio_ready();
-
     let mut cfg = AppConfig::load_from_disk();
     let cfg_path = AppConfig::user_config_path();
     let mut last_cfg_mtime: Option<SystemTime> =
         fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
+
+    let log_path = events_log_path_for(cfg.game_dir.as_deref());
+    if let Some(parent) = log_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if !log_path.exists() {
+        let _ = File::create(&log_path);
+    }
+    println!("[tbod-ds-daemon] started: events_log={}", log_path.display());
+    let _ = std::io::stdout().flush();
+
+    ensure_dualsense_audio_ready();
 
     let voices: Arc<Mutex<Vec<ActiveVoice>>> = Arc::new(Mutex::new(Vec::new()));
     let voices_audio = Arc::clone(&voices);
