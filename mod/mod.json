@@ -1,0 +1,16 @@
+{
+  "manifest_version": 1,
+  "id": "TbodDsConfigurer",
+  "name": "DualSense",
+  "version": "1.3.0",
+  "categories": [
+    "interface"
+  ],
+  "description": "Adaptive triggers, directional 4-channel haptics, and dynamic RGB lightbar for DualSense.",
+  "dependencies": [
+    {
+      "id": "UE4SS",
+      "url": "https://github.com/UE4SS-RE/RE-UE4SS"
+    }
+  ]
+}

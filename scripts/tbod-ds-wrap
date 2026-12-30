@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BIN="${TBOD_DS_BIN:-$(command -v tbod-ds-configurer || echo "/home/axell/Projects/tbod-ds-configurer/target/release/tbod-ds-configurer")}"
-DAEMON_LOG="/tmp/tbod-ds-daemon.log"
+BIN="${TBOD_DS_BIN:-$(command -v tbod-ds-configurer || echo "$HOME/.local/bin/tbod-ds-configurer")}"
+DAEMON_LOG="${XDG_RUNTIME_DIR:-/tmp}/tbod-ds-daemon.log"
 DAEMON_PID=""
 
 cleanup() {
@@ -18,7 +18,7 @@ if [[ -x "$BIN" ]]; then
     DAEMON_PID=$!
 fi
 
-HID_GUARD="/home/axell/.local/lib/libtbod_hid_guard.so"
+HID_GUARD="${TBOD_HID_GUARD:-$HOME/.local/lib/libtbod_hid_guard.so}"
 if [[ -f "$HID_GUARD" ]]; then
     export LD_PRELOAD="${HID_GUARD}${LD_PRELOAD:+:$LD_PRELOAD}"
 fi

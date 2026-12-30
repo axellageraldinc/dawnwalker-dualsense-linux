@@ -27,6 +27,7 @@ pub struct TbodApp {
     active_tab: ActiveTab,
     status_message: Option<(String, bool)>, // (text, is_error)
     glyph_textures: HashMap<GlyphId, egui::TextureHandle>,
+    dualsense_texture: Option<egui::TextureHandle>,
 }
 
 impl TbodApp {
@@ -35,12 +36,14 @@ impl TbodApp {
         let config = AppConfig::load_from_disk();
         let game_dir_input = config.game_dir.clone().unwrap_or_default();
         let glyph_textures = load_steam_glyphs(&cc.egui_ctx);
+        let dualsense_texture = load_dualsense_texture(&cc.egui_ctx);
         Self {
             config,
             game_dir_input,
             active_tab: ActiveTab::Remap,
             status_message: None,
             glyph_textures,
+            dualsense_texture,
         }
     }
 
@@ -194,6 +197,15 @@ impl GlyphId {
             _ => "",
         }
     }
+}
+
+fn load_dualsense_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let bytes = include_bytes!("../assets/ps5_dualsense.png");
+    let img = image::load_from_memory(bytes).ok()?;
+    let rgba = img.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+    Some(ctx.load_texture("ps5_dualsense_model", color_image, egui::TextureOptions::LINEAR))
 }
 
 fn find_steam_glyph_dir() -> Option<PathBuf> {
@@ -407,7 +419,7 @@ impl eframe::App for TbodApp {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.game_dir_input)
                                     .desired_width(ui.available_width() - 90.0)
-                                    .hint_text("/mnt/nvme-games/SteamLibrary/steamapps/common/The Blood of Dawnwalker"),
+                                    .hint_text("~/.local/share/Steam/steamapps/common/The Blood of Dawnwalker"),
                             );
                             if ui.button("Auto-Detect").clicked() {
                                 if let Some(found) = crate::installer::auto_detect_game_dir() {
@@ -622,14 +634,21 @@ impl TbodApp {
 
             let col_w = 236.0_f32.min((avail_w - 360.0) * 0.5).max(195.0);
             let ds_w = (avail_w - col_w * 2.0 - 56.0).clamp(270.0, 340.0);
-            let ds_h = ds_w * 0.71;
+            let ds_h = ds_w * (683.0 / 1024.0);
             let ds_rect = egui::Rect::from_center_size(
                 egui::pos2(canvas_rect.center().x, canvas_rect.center().y + 6.0),
                 egui::vec2(ds_w, ds_h),
             );
 
-            // Draw DualSense silhouette & physical buttons
-            draw_dualsense_graphic(ui.painter(), ds_rect);
+            // Draw PS5 DualSense controller image asset
+            if let Some(tex) = &self.dualsense_texture {
+                ui.painter().image(
+                    tex.id(),
+                    ds_rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
 
             let left_x = canvas_rect.left() + 4.0;
             let right_x = canvas_rect.right() - col_w - 4.0;
@@ -663,14 +682,14 @@ impl TbodApp {
 
             draw_leader_line(
                 painter,
-                anchor(0.22, 0.07),
+                anchor(0.19, 0.025),
                 egui::pos2(left_x + col_w, y_l2 + 18.0),
                 elbow_left,
                 self.config.is_customized(ButtonId::L2),
             );
             draw_leader_line(
                 painter,
-                anchor(0.22, 0.14),
+                anchor(0.19, 0.065),
                 egui::pos2(left_x + col_w, y_l1 + 18.0),
                 elbow_left,
                 self.config.is_customized(ButtonId::L1),
@@ -686,14 +705,14 @@ impl TbodApp {
             .any(|&b| self.config.is_customized(b));
             draw_leader_line(
                 painter,
-                anchor(0.22, 0.38),
+                anchor(0.19, 0.29),
                 egui::pos2(left_x + col_w, y_dpad + 76.0),
                 elbow_left,
                 dpad_customized,
             );
             draw_leader_line(
                 painter,
-                anchor(0.37, 0.56),
+                anchor(0.35, 0.50),
                 egui::pos2(left_x + col_w, y_lstick + 38.0),
                 elbow_left,
                 self.config.is_customized(ButtonId::L3),
@@ -701,49 +720,49 @@ impl TbodApp {
 
             draw_leader_line(
                 painter,
-                anchor(0.78, 0.07),
+                anchor(0.81, 0.025),
                 egui::pos2(right_x, y_r2 + 18.0),
                 elbow_right,
                 self.config.is_customized(ButtonId::R2),
             );
             draw_leader_line(
                 painter,
-                anchor(0.78, 0.14),
+                anchor(0.81, 0.065),
                 egui::pos2(right_x, y_r1 + 18.0),
                 elbow_right,
                 self.config.is_customized(ButtonId::R1),
             );
             draw_leader_line(
                 painter,
-                anchor(0.77, 0.29),
+                anchor(0.81, 0.18),
                 egui::pos2(right_x, y_tri + 18.0),
                 elbow_right,
                 self.config.is_customized(ButtonId::Triangle),
             );
             draw_leader_line(
                 painter,
-                anchor(0.83, 0.38),
+                anchor(0.88, 0.29),
                 egui::pos2(right_x, y_cir + 18.0),
                 elbow_right,
                 self.config.is_customized(ButtonId::Circle),
             );
             draw_leader_line(
                 painter,
-                anchor(0.71, 0.38),
+                anchor(0.735, 0.29),
                 egui::pos2(right_x, y_squ + 18.0),
                 elbow_right - 8.0,
                 self.config.is_customized(ButtonId::Square),
             );
             draw_leader_line(
                 painter,
-                anchor(0.77, 0.47),
+                anchor(0.81, 0.40),
                 egui::pos2(right_x, y_cro + 18.0),
                 elbow_right,
                 self.config.is_customized(ButtonId::Cross),
             );
             draw_leader_line(
                 painter,
-                anchor(0.63, 0.56),
+                anchor(0.65, 0.50),
                 egui::pos2(right_x, y_rstick + 38.0),
                 elbow_right,
                 self.config.is_customized(ButtonId::R3),
@@ -1157,198 +1176,4 @@ fn draw_leader_line(
     painter.line_segment([from, mid], stroke);
     painter.line_segment([mid, to], stroke);
     painter.circle_filled(from, 3.5, color);
-}
-
-fn draw_dualsense_graphic(painter: &egui::Painter, ds_rect: egui::Rect) {
-    let p = |nx: f32, ny: f32| -> egui::Pos2 {
-        egui::pos2(
-            ds_rect.left() + ds_rect.width() * nx,
-            ds_rect.top() + ds_rect.height() * ny,
-        )
-    };
-
-    let line_color = Color32::from_rgb(0x2C, 0x2C, 0x2E);
-    let body_fill = Color32::from_rgb(0xF2, 0xF2, 0xF7);
-    let accent_fill = Color32::from_rgb(0xE5, 0xE5, 0xEA);
-    let stroke_main = egui::Stroke::new(1.8_f32, line_color);
-    let stroke_thin = egui::Stroke::new(1.2_f32, line_color);
-
-    // L2 / R2 triggers (top-most)
-    let l2_rect = egui::Rect::from_min_max(p(0.17, 0.04), p(0.28, 0.11));
-    let r2_rect = egui::Rect::from_min_max(p(0.72, 0.04), p(0.83, 0.11));
-    painter.rect(l2_rect, 5.0, accent_fill, stroke_thin, egui::StrokeKind::Outside);
-    painter.rect(r2_rect, 5.0, accent_fill, stroke_thin, egui::StrokeKind::Outside);
-
-    // L1 / R1 bumpers
-    let l1_rect = egui::Rect::from_min_max(p(0.15, 0.11), p(0.30, 0.17));
-    let r1_rect = egui::Rect::from_min_max(p(0.70, 0.11), p(0.85, 0.17));
-    painter.rect(l1_rect, 6.0, accent_fill, stroke_thin, egui::StrokeKind::Outside);
-    painter.rect(r1_rect, 6.0, accent_fill, stroke_thin, egui::StrokeKind::Outside);
-
-    // Main PS5 DualSense body silhouette
-    let body_pts = vec![
-        p(0.16, 0.17),
-        p(0.32, 0.15),
-        p(0.68, 0.15),
-        p(0.84, 0.17),
-        p(0.91, 0.25),
-        p(0.95, 0.45),
-        p(0.94, 0.72),
-        p(0.88, 0.90),
-        p(0.80, 0.93),
-        p(0.73, 0.85),
-        p(0.68, 0.68),
-        p(0.58, 0.64),
-        p(0.42, 0.64),
-        p(0.32, 0.68),
-        p(0.27, 0.85),
-        p(0.20, 0.93),
-        p(0.12, 0.90),
-        p(0.06, 0.72),
-        p(0.05, 0.45),
-        p(0.09, 0.25),
-    ];
-    painter.add(egui::Shape::convex_polygon(
-        body_pts.clone(),
-        body_fill,
-        egui::Stroke::NONE,
-    ));
-    painter.add(egui::Shape::closed_line(body_pts, stroke_main));
-
-    // DualSense two-tone grip seam lines
-    painter.line_segment(
-        [p(0.28, 0.56), p(0.16, 0.88)],
-        egui::Stroke::new(1.0_f32, Color32::from_rgb(0xC7, 0xC7, 0xCC)),
-    );
-    painter.line_segment(
-        [p(0.72, 0.56), p(0.84, 0.88)],
-        egui::Stroke::new(1.0_f32, Color32::from_rgb(0xC7, 0xC7, 0xCC)),
-    );
-
-    // Wide trapezoidal touchpad
-    let tp_pts = vec![
-        p(0.33, 0.16),
-        p(0.67, 0.16),
-        p(0.64, 0.41),
-        p(0.36, 0.41),
-    ];
-    painter.add(egui::Shape::convex_polygon(
-        tp_pts.clone(),
-        Color32::from_rgb(0xFF, 0xFF, 0xFF),
-        stroke_thin,
-    ));
-    // Touchpad lightbar edge accent
-    let lb_color = Color32::from_rgba_unmultiplied(0x00, 0x7A, 0xFF, 115);
-    painter.line_segment([p(0.335, 0.17), p(0.362, 0.40)], egui::Stroke::new(2.0_f32, lb_color));
-    painter.line_segment([p(0.665, 0.17), p(0.638, 0.40)], egui::Stroke::new(2.0_f32, lb_color));
-
-    // Create & Options pills
-    painter.rect(
-        egui::Rect::from_center_size(p(0.295, 0.23), egui::vec2(ds_rect.width() * 0.022, ds_rect.height() * 0.055)),
-        3.0,
-        accent_fill,
-        stroke_thin,
-        egui::StrokeKind::Outside,
-    );
-    painter.rect(
-        egui::Rect::from_center_size(p(0.705, 0.23), egui::vec2(ds_rect.width() * 0.022, ds_rect.height() * 0.055)),
-        3.0,
-        accent_fill,
-        stroke_thin,
-        egui::StrokeKind::Outside,
-    );
-
-    // 4-way D-Pad (left)
-    let d_cx = 0.22;
-    let d_cy = 0.38;
-    let d_arm = 0.055;
-    let d_w = 0.032;
-    // Up, Down, Left, Right segments
-    painter.rect(
-        egui::Rect::from_center_size(p(d_cx, d_cy - d_arm * 0.65), egui::vec2(ds_rect.width() * d_w, ds_rect.height() * d_arm)),
-        3.0,
-        accent_fill,
-        stroke_thin,
-        egui::StrokeKind::Outside,
-    );
-    painter.rect(
-        egui::Rect::from_center_size(p(d_cx, d_cy + d_arm * 0.65), egui::vec2(ds_rect.width() * d_w, ds_rect.height() * d_arm)),
-        3.0,
-        accent_fill,
-        stroke_thin,
-        egui::StrokeKind::Outside,
-    );
-    painter.rect(
-        egui::Rect::from_center_size(p(d_cx - d_arm * 0.50, d_cy), egui::vec2(ds_rect.width() * d_arm * 0.8, ds_rect.height() * d_w * 1.2)),
-        3.0,
-        accent_fill,
-        stroke_thin,
-        egui::StrokeKind::Outside,
-    );
-    painter.rect(
-        egui::Rect::from_center_size(p(d_cx + d_arm * 0.50, d_cy), egui::vec2(ds_rect.width() * d_arm * 0.8, ds_rect.height() * d_w * 1.2)),
-        3.0,
-        accent_fill,
-        stroke_thin,
-        egui::StrokeKind::Outside,
-    );
-
-    // 4 circular face buttons (right)
-    let fb_r = ds_rect.width() * 0.028;
-    let draw_face_btn = |nx: f32, ny: f32| {
-        let c = p(nx, ny);
-        painter.circle(c, fb_r, Color32::WHITE, stroke_thin);
-        c
-    };
-    // Triangle
-    let c_tri = draw_face_btn(0.77, 0.29);
-    let r_s = fb_r * 0.48;
-    painter.add(egui::Shape::closed_line(
-        vec![
-            egui::pos2(c_tri.x, c_tri.y - r_s),
-            egui::pos2(c_tri.x - r_s * 0.9, c_tri.y + r_s * 0.7),
-            egui::pos2(c_tri.x + r_s * 0.9, c_tri.y + r_s * 0.7),
-        ],
-        stroke_thin,
-    ));
-    // Circle
-    let c_cir = draw_face_btn(0.83, 0.38);
-    painter.circle_stroke(c_cir, r_s * 0.9, stroke_thin);
-    // Square
-    let c_squ = draw_face_btn(0.71, 0.38);
-    painter.rect_stroke(
-        egui::Rect::from_center_size(c_squ, egui::vec2(r_s * 1.6, r_s * 1.6)),
-        1.0,
-        stroke_thin,
-        egui::StrokeKind::Outside,
-    );
-    // Cross
-    let c_cro = draw_face_btn(0.77, 0.47);
-    painter.line_segment(
-        [egui::pos2(c_cro.x - r_s * 0.8, c_cro.y - r_s * 0.8), egui::pos2(c_cro.x + r_s * 0.8, c_cro.y + r_s * 0.8)],
-        stroke_thin,
-    );
-    painter.line_segment(
-        [egui::pos2(c_cro.x + r_s * 0.8, c_cro.y - r_s * 0.8), egui::pos2(c_cro.x - r_s * 0.8, c_cro.y + r_s * 0.8)],
-        stroke_thin,
-    );
-
-    // Symmetrical bottom analog sticks
-    let stick_outer_r = ds_rect.width() * 0.068;
-    let stick_inner_r = ds_rect.width() * 0.046;
-    for sx in [0.37, 0.63] {
-        let sc = p(sx, 0.56);
-        painter.circle(sc, stick_outer_r, accent_fill, stroke_thin);
-        painter.circle(sc, stick_inner_r, Color32::from_rgb(0xD1, 0xD1, 0xD6), stroke_thin);
-    }
-
-    // PS Home logo + Mute pill
-    painter.circle(p(0.50, 0.54), ds_rect.width() * 0.025, Color32::WHITE, stroke_thin);
-    painter.rect(
-        egui::Rect::from_center_size(p(0.50, 0.61), egui::vec2(ds_rect.width() * 0.04, ds_rect.height() * 0.018)),
-        2.0,
-        accent_fill,
-        stroke_thin,
-        egui::StrokeKind::Outside,
-    );
 }

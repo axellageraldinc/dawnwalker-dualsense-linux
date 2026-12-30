@@ -1,4 +1,4 @@
-use crate::config::AppConfig;
+use crate::config::{AppConfig, TriggerPreset};
 use crate::hid::{self, LightbarState, OFF_BLOCK};
 use std::f32::consts::TAU;
 use std::fs::{self, File};
@@ -365,6 +365,26 @@ impl HapticEvent {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LightbarColor {
+    Dynamic,
+    Blue,
+    Red,
+    Purple,
+    Green,
+    Gold,
+    Cyan,
+    White,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LightbarAnimation {
+    Solid,
+    Breathing,
+    FastPulse,
+    Rainbow,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum DaemonCommand {
     Haptic {
@@ -382,6 +402,77 @@ pub enum DaemonCommand {
     CombatExit,
     LowHealthEnter,
     LowHealthExit,
+    CfgHapticsEnabled(bool),
+    CfgHapticsGain(f32),
+    CfgTriggersEnabled(bool),
+    CfgTriggersGain(f32),
+    CfgDynamicPulses(bool),
+    CfgAutoOffInMenus(bool),
+    CfgL2Preset(TriggerPreset),
+    CfgL2Strength(u8),
+    CfgR2Preset(TriggerPreset),
+    CfgR2Strength(u8),
+    CfgDirectionalPanning(bool),
+    CfgGroupEnabled(usize, bool),
+    CfgGroupGain(usize, f32),
+    CfgLightbarEnabled(bool),
+    CfgLightbarMode(Option<LightbarState>),
+    CfgLightbarColor(LightbarColor),
+    CfgLightbarAnimation(LightbarAnimation),
+    CfgLightbarBrightness(u8),
+}
+
+fn parse_trigger_preset(v: &str) -> Option<TriggerPreset> {
+    match v.trim().parse::<u8>().ok()? {
+        0 => Some(TriggerPreset::Off),
+        1 => Some(TriggerPreset::Light),
+        2 => Some(TriggerPreset::Medium),
+        3 => Some(TriggerPreset::Firm),
+        _ => None,
+    }
+}
+
+fn parse_lightbar_mode(v: &str) -> Option<Option<LightbarState>> {
+    match v.trim().parse::<u8>().ok()? {
+        0 => Some(None),
+        1 => Some(Some(LightbarState::Rest)),
+        2 => Some(Some(LightbarState::Combat)),
+        3 => Some(Some(LightbarState::Focus)),
+        4 => Some(Some(LightbarState::LowHealth)),
+        _ => None,
+    }
+}
+
+fn parse_lightbar_color(v: &str) -> Option<LightbarColor> {
+    match v.trim().parse::<u8>().ok()? {
+        0 => Some(LightbarColor::Dynamic),
+        1 => Some(LightbarColor::Blue),
+        2 => Some(LightbarColor::Red),
+        3 => Some(LightbarColor::Purple),
+        4 => Some(LightbarColor::Green),
+        5 => Some(LightbarColor::Gold),
+        6 => Some(LightbarColor::Cyan),
+        7 => Some(LightbarColor::White),
+        _ => None,
+    }
+}
+
+fn parse_lightbar_anim(v: &str) -> Option<LightbarAnimation> {
+    match v.trim().parse::<u8>().ok()? {
+        0 => Some(LightbarAnimation::Solid),
+        1 => Some(LightbarAnimation::Breathing),
+        2 => Some(LightbarAnimation::FastPulse),
+        3 => Some(LightbarAnimation::Rainbow),
+        _ => None,
+    }
+}
+
+fn parse_bool_flag(v: &str) -> Option<bool> {
+    match v.trim() {
+        "1" | "true" | "on" | "yes" => Some(true),
+        "0" | "false" | "off" | "no" => Some(false),
+        _ => None,
+    }
 }
 
 pub fn parse_event_line(line: &str) -> Option<DaemonCommand> {
@@ -389,6 +480,106 @@ pub fn parse_event_line(line: &str) -> Option<DaemonCommand> {
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return None;
     }
+
+    if let Some((key, val)) = trimmed.split_once('=') {
+        match key.trim() {
+            "cfg_haptics_enabled" => return parse_bool_flag(val).map(DaemonCommand::CfgHapticsEnabled),
+            "cfg_haptics_gain" => {
+                return val
+                    .trim()
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .map(|v| DaemonCommand::CfgHapticsGain(v.clamp(0.0, 1.5)));
+            }
+            "cfg_triggers_enabled" => {
+                return parse_bool_flag(val).map(DaemonCommand::CfgTriggersEnabled);
+            }
+            "cfg_triggers_gain" => {
+                return val
+                    .trim()
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .map(|v| DaemonCommand::CfgTriggersGain(v.clamp(0.0, 1.0)));
+            }
+            "cfg_dynamic_pulses" => {
+                return parse_bool_flag(val).map(DaemonCommand::CfgDynamicPulses);
+            }
+            "cfg_auto_off_menus" => {
+                return parse_bool_flag(val).map(DaemonCommand::CfgAutoOffInMenus);
+            }
+            "cfg_l2_preset" => return parse_trigger_preset(val).map(DaemonCommand::CfgL2Preset),
+            "cfg_l2_strength" => {
+                return val
+                    .trim()
+                    .parse::<u8>()
+                    .ok()
+                    .map(|v| DaemonCommand::CfgL2Strength(v.min(100)));
+            }
+            "cfg_r2_preset" => return parse_trigger_preset(val).map(DaemonCommand::CfgR2Preset),
+            "cfg_r2_strength" => {
+                return val
+                    .trim()
+                    .parse::<u8>()
+                    .ok()
+                    .map(|v| DaemonCommand::CfgR2Strength(v.min(100)));
+            }
+            "cfg_directional_panning" => {
+                return parse_bool_flag(val).map(DaemonCommand::CfgDirectionalPanning);
+            }
+            "cfg_group_combat_enabled" => {
+                return parse_bool_flag(val).map(|b| DaemonCommand::CfgGroupEnabled(0, b));
+            }
+            "cfg_group_movement_enabled" => {
+                return parse_bool_flag(val).map(|b| DaemonCommand::CfgGroupEnabled(1, b));
+            }
+            "cfg_group_abilities_enabled" => {
+                return parse_bool_flag(val).map(|b| DaemonCommand::CfgGroupEnabled(2, b));
+            }
+            "cfg_group_ambient_enabled" => {
+                return parse_bool_flag(val).map(|b| DaemonCommand::CfgGroupEnabled(3, b));
+            }
+            "cfg_group_combat_gain"
+            | "cfg_group_movement_gain"
+            | "cfg_group_abilities_gain"
+            | "cfg_group_ambient_gain" => {
+                let idx = match key.trim() {
+                    "cfg_group_combat_gain" => 0,
+                    "cfg_group_movement_gain" => 1,
+                    "cfg_group_abilities_gain" => 2,
+                    _ => 3,
+                };
+                return val
+                    .trim()
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .map(|v| DaemonCommand::CfgGroupGain(idx, v.clamp(0.0, 1.5)));
+            }
+            "cfg_lightbar_enabled" => {
+                return parse_bool_flag(val).map(DaemonCommand::CfgLightbarEnabled);
+            }
+            "cfg_lightbar_mode" => {
+                return parse_lightbar_mode(val).map(DaemonCommand::CfgLightbarMode);
+            }
+            "cfg_lightbar_color" => {
+                return parse_lightbar_color(val).map(DaemonCommand::CfgLightbarColor);
+            }
+            "cfg_lightbar_anim" => {
+                return parse_lightbar_anim(val).map(DaemonCommand::CfgLightbarAnimation);
+            }
+            "cfg_lightbar_brightness" => {
+                return val
+                    .trim()
+                    .parse::<u8>()
+                    .ok()
+                    .map(|v| DaemonCommand::CfgLightbarBrightness(v.min(100)));
+            }
+            _ => {}
+        }
+    }
+
     let mut parts = trimmed.split_whitespace();
     let cmd = parts.next()?;
 
@@ -618,6 +809,7 @@ pub fn events_log_path_for(game_dir: Option<&str>) -> PathBuf {
     runtime_dir().join("events.log")
 }
 
+#[allow(dead_code)]
 pub fn events_log_path() -> PathBuf {
     let cfg = AppConfig::load_from_disk();
     events_log_path_for(cfg.game_dir.as_deref())
@@ -696,27 +888,153 @@ struct ActiveVoice {
     pos: usize,
 }
 
+fn hsv_to_rgb(h_deg: f32, s: f32, v: f32) -> [u8; 3] {
+    let h = ((h_deg % 360.0) + 360.0) % 360.0;
+    let c = v * s;
+    let x = c * (1.0 - (((h / 60.0) % 2.0) - 1.0).abs());
+    let m = v - c;
+    let (r1, g1, b1) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    [
+        ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+fn compute_lightbar_rgb(
+    lightbar: LightbarState,
+    lightbar_enabled: bool,
+    lightbar_color: LightbarColor,
+    lightbar_anim: LightbarAnimation,
+    lightbar_brightness: u8,
+    is_flash: bool,
+    phase_ms: u64,
+) -> [u8; 3] {
+    if !lightbar_enabled {
+        return [0, 0, 0];
+    }
+    let scale = (lightbar_brightness.min(100) as f32) / 100.0;
+
+    if is_flash {
+        let raw = lightbar.rgb(phase_ms);
+        return [
+            ((raw[0] as f32) * scale).round() as u8,
+            ((raw[1] as f32) * scale).round() as u8,
+            ((raw[2] as f32) * scale).round() as u8,
+        ];
+    }
+
+    let t = (phase_ms as f32) / 1000.0;
+
+    if lightbar_anim == LightbarAnimation::Rainbow {
+        let hue = (t * 90.0) % 360.0; // 4-second full spectrum cycle
+        let rgb = hsv_to_rgb(hue, 1.0, 1.0);
+        return [
+            ((rgb[0] as f32) * scale).round() as u8,
+            ((rgb[1] as f32) * scale).round() as u8,
+            ((rgb[2] as f32) * scale).round() as u8,
+        ];
+    }
+
+    let base = match lightbar_color {
+        LightbarColor::Dynamic => {
+            if lightbar == LightbarState::LowHealth {
+                [255, 16, 16]
+            } else {
+                lightbar.rgb(phase_ms)
+            }
+        }
+        LightbarColor::Blue => [28, 90, 255],
+        LightbarColor::Red => [255, 20, 20],
+        LightbarColor::Purple => [160, 40, 255],
+        LightbarColor::Green => [25, 220, 75],
+        LightbarColor::Gold => [255, 180, 20],
+        LightbarColor::Cyan => [20, 215, 245],
+        LightbarColor::White => [245, 245, 255],
+    };
+
+    let anim_mul = match lightbar_anim {
+        LightbarAnimation::Solid => {
+            if lightbar_color == LightbarColor::Dynamic && lightbar == LightbarState::LowHealth {
+                let wave = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 1.2 * t).sin();
+                0.20 + 0.80 * wave
+            } else {
+                1.0
+            }
+        }
+        LightbarAnimation::Breathing => {
+            let wave = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 0.6 * t).sin();
+            0.20 + 0.80 * wave
+        }
+        LightbarAnimation::FastPulse => {
+            let wave = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 1.8 * t).sin();
+            0.15 + 0.85 * wave
+        }
+        LightbarAnimation::Rainbow => 1.0,
+    };
+
+    [
+        ((base[0] as f32) * anim_mul * scale).round().clamp(0.0, 255.0) as u8,
+        ((base[1] as f32) * anim_mul * scale).round().clamp(0.0, 255.0) as u8,
+        ((base[2] as f32) * anim_mul * scale).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+fn effective_trigger_blocks(
+    cfg: &AppConfig,
+    in_menu: bool,
+    triggers_gain: f32,
+    pulse_l2: Option<[u8; 11]>,
+    pulse_r2: Option<[u8; 11]>,
+) -> ([u8; 11], [u8; 11]) {
+    if !cfg.haptics.triggers_enabled || (in_menu && cfg.haptics.auto_off_in_menus) {
+        return (OFF_BLOCK, OFF_BLOCK);
+    }
+    let g = triggers_gain.clamp(0.0, 1.0);
+    let mut l2 = cfg.l2_trigger;
+    let mut r2 = cfg.r2_trigger;
+    l2.strength = ((l2.strength as f32) * g).round().clamp(0.0, 100.0) as u8;
+    r2.strength = ((r2.strength as f32) * g).round().clamp(0.0, 100.0) as u8;
+    let (base_l2, base_r2) = hid::base_trigger_blocks(&l2, &r2);
+    (pulse_l2.unwrap_or(base_l2), pulse_r2.unwrap_or(base_r2))
+}
+
 fn send_hid_state(
     cfg: &AppConfig,
     in_menu: bool,
+    triggers_gain: f32,
     pulse_l2: Option<[u8; 11]>,
     pulse_r2: Option<[u8; 11]>,
     lightbar: LightbarState,
+    lightbar_color: LightbarColor,
+    lightbar_anim: LightbarAnimation,
+    lightbar_brightness: u8,
+    is_flash: bool,
     phase_ms: u64,
 ) {
-    let (base_l2, base_r2) = if !cfg.haptics.triggers_enabled || (in_menu && cfg.haptics.auto_off_in_menus) {
-        (OFF_BLOCK, OFF_BLOCK)
-    } else {
-        hid::base_trigger_blocks(&cfg.l2_trigger, &cfg.r2_trigger)
-    };
-
-    let l2_block = pulse_l2.unwrap_or(base_l2);
-    let r2_block = pulse_r2.unwrap_or(base_r2);
-    let rgb = if cfg.haptics.lightbar_enabled {
-        Some(lightbar.rgb(phase_ms))
-    } else {
-        Some([0, 0, 0])
-    };
+    let (l2_block, r2_block) =
+        effective_trigger_blocks(cfg, in_menu, triggers_gain, pulse_l2, pulse_r2);
+    let rgb = Some(compute_lightbar_rgb(
+        lightbar,
+        cfg.haptics.lightbar_enabled,
+        lightbar_color,
+        lightbar_anim,
+        lightbar_brightness,
+        is_flash,
+        phase_ms,
+    ));
 
     let report = hid::build_raw_report(&l2_block, &r2_block, rgb);
     let _ = hid::send_trigger_report(&report);
@@ -815,10 +1133,18 @@ pub fn run_daemon() -> Result<(), String> {
     let mut reader = BufReader::new(file);
 
     let start_time = Instant::now();
-    let mut in_menu = false;
+    // Game always boots into Main Menu first; triggers stay Off until gameplay starts.
+    let mut in_menu = true;
     let mut in_focus = false;
     let mut in_combat = false;
     let mut low_health = false;
+    let mut triggers_gain: f32 = 1.0;
+    let mut group_enabled: [bool; 4] = [true; 4];
+    let mut group_gain: [f32; 4] = [1.0; 4];
+    let mut lightbar_override: Option<LightbarState> = None;
+    let mut lightbar_color = LightbarColor::Dynamic;
+    let mut lightbar_anim = LightbarAnimation::Solid;
+    let mut lightbar_brightness: u8 = 100;
     let mut flash_state: Option<(LightbarState, Instant)> = None;
     let mut active_pulse: Option<(Option<[u8; 11]>, Option<[u8; 11]>, Instant)> = None;
     let mut last_hid_refresh = Instant::now() - Duration::from_secs(10);
@@ -886,6 +1212,84 @@ pub fn run_daemon() -> Result<(), String> {
                         low_health = false;
                         hid_dirty = true;
                     }
+                    DaemonCommand::CfgHapticsEnabled(enabled) => {
+                        cfg.haptics.enabled = enabled;
+                    }
+                    DaemonCommand::CfgHapticsGain(gain) => {
+                        cfg.haptics.master_strength =
+                            (gain * 100.0).round().clamp(0.0, 150.0) as u8;
+                    }
+                    DaemonCommand::CfgTriggersEnabled(enabled) => {
+                        cfg.haptics.triggers_enabled = enabled;
+                        if !enabled {
+                            active_pulse = None;
+                        }
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::CfgTriggersGain(gain) => {
+                        triggers_gain = gain.clamp(0.0, 1.0);
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::CfgDynamicPulses(enabled) => {
+                        cfg.haptics.dynamic_trigger_pulses = enabled;
+                        if !enabled {
+                            active_pulse = None;
+                        }
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::CfgAutoOffInMenus(enabled) => {
+                        cfg.haptics.auto_off_in_menus = enabled;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::CfgL2Preset(preset) => {
+                        cfg.l2_trigger.preset = preset;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::CfgL2Strength(strength) => {
+                        cfg.l2_trigger.strength = strength;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::CfgR2Preset(preset) => {
+                        cfg.r2_trigger.preset = preset;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::CfgR2Strength(strength) => {
+                        cfg.r2_trigger.strength = strength;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::CfgDirectionalPanning(enabled) => {
+                        cfg.haptics.directional_panning = enabled;
+                    }
+                    DaemonCommand::CfgGroupEnabled(idx, enabled) => {
+                        if let Some(slot) = group_enabled.get_mut(idx) {
+                            *slot = enabled;
+                        }
+                    }
+                    DaemonCommand::CfgGroupGain(idx, gain) => {
+                        if let Some(slot) = group_gain.get_mut(idx) {
+                            *slot = gain.clamp(0.0, 1.5);
+                        }
+                    }
+                    DaemonCommand::CfgLightbarEnabled(enabled) => {
+                        cfg.haptics.lightbar_enabled = enabled;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::CfgLightbarMode(mode) => {
+                        lightbar_override = mode;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::CfgLightbarColor(color) => {
+                        lightbar_color = color;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::CfgLightbarAnimation(anim) => {
+                        lightbar_anim = anim;
+                        hid_dirty = true;
+                    }
+                    DaemonCommand::CfgLightbarBrightness(brightness) => {
+                        lightbar_brightness = brightness.min(100);
+                        hid_dirty = true;
+                    }
                     DaemonCommand::Lightbar(st) => {
                         flash_state = Some((st, Instant::now() + Duration::from_millis(650)));
                         hid_dirty = true;
@@ -897,7 +1301,8 @@ pub fn run_daemon() -> Result<(), String> {
                         scale,
                     } => {
                         let setting = cfg.haptics.setting_for(event);
-                        if cfg.haptics.enabled && setting.enabled {
+                        let g_idx = event.group() as usize;
+                        if cfg.haptics.enabled && setting.enabled && group_enabled[g_idx] {
                             let effective_pan = if cfg.haptics.directional_panning {
                                 pan
                             } else {
@@ -905,6 +1310,7 @@ pub fn run_daemon() -> Result<(), String> {
                             };
                             let gain = (setting.strength as f32 / 100.0)
                                 * (cfg.haptics.master_strength as f32 / 100.0)
+                                * group_gain[g_idx]
                                 * scale;
                             let mono = synthesize_mono(event, surface.as_deref());
                             let pcm = encode_4ch_s16le(&mono, effective_pan, gain);
@@ -966,21 +1372,51 @@ pub fn run_daemon() -> Result<(), String> {
             }
         }
 
-        if hid_dirty || last_hid_refresh.elapsed() >= Duration::from_millis(2500) {
-            let lb = if let Some((st, _)) = flash_state {
-                st
-            } else if low_health {
-                LightbarState::LowHealth
-            } else if in_focus {
-                LightbarState::Focus
-            } else if in_combat {
-                LightbarState::Combat
-            } else {
-                LightbarState::Rest
-            };
+        let is_flash = flash_state.is_some();
+        let lb = if let Some((st, _)) = flash_state {
+            st
+        } else if let Some(forced) = lightbar_override {
+            forced
+        } else if low_health {
+            LightbarState::LowHealth
+        } else if in_focus {
+            LightbarState::Focus
+        } else if in_combat {
+            LightbarState::Combat
+        } else {
+            LightbarState::Rest
+        };
+
+        let is_animated = cfg.haptics.lightbar_enabled
+            && !is_flash
+            && (lightbar_anim != LightbarAnimation::Solid
+                || (lightbar_color == LightbarColor::Dynamic
+                    && matches!(
+                        lb,
+                        LightbarState::LowHealth | LightbarState::Focus | LightbarState::DrinkBlood
+                    )));
+        let hid_refresh_interval = if is_animated {
+            Duration::from_millis(45)
+        } else {
+            Duration::from_millis(2500)
+        };
+
+        if hid_dirty || last_hid_refresh.elapsed() >= hid_refresh_interval {
             let (pl2, pr2) = active_pulse.map(|(l, r, _)| (l, r)).unwrap_or((None, None));
             let phase_ms = start_time.elapsed().as_millis() as u64;
-            send_hid_state(&cfg, in_menu, pl2, pr2, lb, phase_ms);
+            send_hid_state(
+                &cfg,
+                in_menu,
+                triggers_gain,
+                pl2,
+                pr2,
+                lb,
+                lightbar_color,
+                lightbar_anim,
+                lightbar_brightness,
+                is_flash,
+                phase_ms,
+            );
             last_hid_refresh = now;
         }
 
@@ -1062,6 +1498,197 @@ mod tests {
         assert_eq!(
             parse_event_line("lightbar combat"),
             Some(DaemonCommand::Lightbar(LightbarState::Combat))
+        );
+        assert_eq!(
+            parse_event_line("cfg_haptics_enabled=0"),
+            Some(DaemonCommand::CfgHapticsEnabled(false))
+        );
+        assert_eq!(
+            parse_event_line("cfg_haptics_gain=1.35"),
+            Some(DaemonCommand::CfgHapticsGain(1.35))
+        );
+        assert_eq!(
+            parse_event_line("cfg_triggers_enabled=1"),
+            Some(DaemonCommand::CfgTriggersEnabled(true))
+        );
+        assert_eq!(
+            parse_event_line("cfg_triggers_gain=0.65"),
+            Some(DaemonCommand::CfgTriggersGain(0.65))
+        );
+        assert_eq!(
+            parse_event_line("cfg_lightbar_enabled=0"),
+            Some(DaemonCommand::CfgLightbarEnabled(false))
+        );
+        assert_eq!(
+            parse_event_line("cfg_lightbar_color=2"),
+            Some(DaemonCommand::CfgLightbarColor(LightbarColor::Red))
+        );
+        assert_eq!(
+            parse_event_line("cfg_lightbar_anim=3"),
+            Some(DaemonCommand::CfgLightbarAnimation(LightbarAnimation::Rainbow))
+        );
+    }
+
+    #[test]
+    fn lightbar_color_and_animations_work() {
+        // Solid Blue at 100%
+        assert_eq!(
+            compute_lightbar_rgb(
+                LightbarState::Rest,
+                true,
+                LightbarColor::Blue,
+                LightbarAnimation::Solid,
+                100,
+                false,
+                0
+            ),
+            [28, 90, 255]
+        );
+
+        // Breathing Red (0.6 Hz): peak ~417 ms, trough ~1250 ms
+        let breath_peak = compute_lightbar_rgb(
+            LightbarState::Rest,
+            true,
+            LightbarColor::Red,
+            LightbarAnimation::Breathing,
+            100,
+            false,
+            417,
+        );
+        let breath_trough = compute_lightbar_rgb(
+            LightbarState::Rest,
+            true,
+            LightbarColor::Red,
+            LightbarAnimation::Breathing,
+            100,
+            false,
+            1250,
+        );
+        assert!(breath_peak[0] >= 250 && breath_trough[0] <= 55, "peak={breath_peak:?} trough={breath_trough:?}");
+
+        // Fast Pulse Gold (1.8 Hz): peak ~139 ms, trough ~417 ms
+        let fast_peak = compute_lightbar_rgb(
+            LightbarState::Rest,
+            true,
+            LightbarColor::Gold,
+            LightbarAnimation::FastPulse,
+            100,
+            false,
+            139,
+        );
+        let fast_trough = compute_lightbar_rgb(
+            LightbarState::Rest,
+            true,
+            LightbarColor::Gold,
+            LightbarAnimation::FastPulse,
+            100,
+            false,
+            417,
+        );
+        assert!(fast_peak[0] >= 250 && fast_trough[0] <= 42, "peak={fast_peak:?} trough={fast_trough:?}");
+
+        // Rainbow cycles hue over time (t=0 -> red, t=1.333s -> green, t=2.667s -> blue)
+        assert_eq!(
+            compute_lightbar_rgb(
+                LightbarState::Rest,
+                true,
+                LightbarColor::Dynamic,
+                LightbarAnimation::Rainbow,
+                100,
+                false,
+                0
+            ),
+            [255, 0, 0]
+        );
+        assert_eq!(
+            compute_lightbar_rgb(
+                LightbarState::Rest,
+                true,
+                LightbarColor::Dynamic,
+                LightbarAnimation::Rainbow,
+                100,
+                false,
+                1333
+            ),
+            [0, 255, 0]
+        );
+
+        // Brightness scaling (50% White)
+        let half_white = compute_lightbar_rgb(
+            LightbarState::Rest,
+            true,
+            LightbarColor::White,
+            LightbarAnimation::Solid,
+            50,
+            false,
+            0,
+        );
+        assert_eq!(half_white, [123, 123, 128]);
+
+        // Disabled lightbar returns [0, 0, 0]
+        assert_eq!(
+            compute_lightbar_rgb(
+                LightbarState::Rest,
+                false,
+                LightbarColor::White,
+                LightbarAnimation::Rainbow,
+                100,
+                false,
+                500
+            ),
+            [0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn auto_off_in_menus_disables_triggers_at_startup_and_in_menus() {
+        assert_eq!(parse_event_line("menu_open"), Some(DaemonCommand::MenuOpen));
+        assert_eq!(parse_event_line("menu_close"), Some(DaemonCommand::MenuClose));
+        assert_eq!(
+            parse_event_line("cfg_auto_off_menus=1"),
+            Some(DaemonCommand::CfgAutoOffInMenus(true))
+        );
+        assert_eq!(
+            parse_event_line("cfg_auto_off_menus=0"),
+            Some(DaemonCommand::CfgAutoOffInMenus(false))
+        );
+
+        let mut cfg = AppConfig::default();
+        cfg.haptics.triggers_enabled = true;
+        cfg.haptics.auto_off_in_menus = true;
+        cfg.l2_trigger.preset = TriggerPreset::Firm;
+        cfg.l2_trigger.strength = 100;
+        cfg.r2_trigger.preset = TriggerPreset::Firm;
+        cfg.r2_trigger.strength = 100;
+
+        let (expected_l2, expected_r2) = hid::base_trigger_blocks(&cfg.l2_trigger, &cfg.r2_trigger);
+        assert_ne!(expected_l2, OFF_BLOCK);
+        assert_ne!(expected_r2, OFF_BLOCK);
+
+        // 1. At startup (in_menu = true) with auto_off_in_menus = true, triggers are Off
+        assert_eq!(
+            effective_trigger_blocks(&cfg, true, 1.0, None, None),
+            (OFF_BLOCK, OFF_BLOCK)
+        );
+
+        // 2. After menu_close (in_menu = false), triggers engage at configured preset/strength
+        assert_eq!(
+            effective_trigger_blocks(&cfg, false, 1.0, None, None),
+            (expected_l2, expected_r2)
+        );
+
+        // 3. After menu_open (even with Firm + 100% and an active pulse), triggers drop to Off
+        let active_pulse = Some([0x02, 0x90, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            effective_trigger_blocks(&cfg, true, 1.0, active_pulse, active_pulse),
+            (OFF_BLOCK, OFF_BLOCK)
+        );
+
+        // 4. When auto_off_in_menus = false, triggers stay active even when in_menu = true
+        cfg.haptics.auto_off_in_menus = false;
+        assert_eq!(
+            effective_trigger_blocks(&cfg, true, 1.0, None, None),
+            (expected_l2, expected_r2)
         );
     }
 }

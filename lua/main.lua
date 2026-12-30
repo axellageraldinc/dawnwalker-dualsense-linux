@@ -1,6 +1,4 @@
--- TbodDsConfigurer: Arbitrary DualSense button remapper + Event-Driven DualSense Haptics bridge
--- Reads remap rules from TbodDsConfigurer/config.json and applies them via UE 5.5
--- RebelEnhancedInputUserSettings / RebelKeyProfile (plain Lua tables only for nested structs).
+-- TbodDsConfigurer: Event-Driven DualSense Haptics, Adaptive Triggers & Lightbar bridge
 -- Emits generic gameplay, ForceFeedback, AnimNotify, and UI events to TbodDsConfigurer/events.log.
 
 local MOD_NAME = "[TbodDsConfigurer]"
@@ -19,145 +17,15 @@ local function resolve_mod_dir()
 end
 
 local MOD_DIR = resolve_mod_dir()
-local CONFIG_PATH = MOD_DIR .. "config.json"
+local INI_CONFIG_PATH = MOD_DIR .. "config.ini"
 local EVENTS_LOG_PATH = MOD_DIR .. "events.log"
-
--- Minimal dependency-free JSON parser for config.json
-local function parse_json(str)
-    local pos = 1
-    local len = #str
-
-    local function skip_ws()
-        while pos <= len do
-            local c = str:sub(pos, pos)
-            if c == " " or c == "\t" or c == "\n" or c == "\r" then
-                pos = pos + 1
-            else
-                break
-            end
-        end
+local SCRIPTS_DIR = (function()
+    local ok, src = pcall(function() return debug.getinfo(1, "S").source end)
+    if ok and type(src) == "string" then
+        return src:gsub("^@", ""):match("^(.*)[/\\][^/\\]+$")
     end
-
-    local parse_value
-
-    local function parse_string()
-        pos = pos + 1
-        local out = {}
-        while pos <= len do
-            local c = str:sub(pos, pos)
-            if c == '"' then
-                pos = pos + 1
-                return table.concat(out)
-            elseif c == "\\" then
-                pos = pos + 1
-                local esc = str:sub(pos, pos)
-                if esc == '"' or esc == "\\" or esc == "/" then
-                    out[#out + 1] = esc
-                elseif esc == "n" then
-                    out[#out + 1] = "\n"
-                elseif esc == "r" then
-                    out[#out + 1] = "\r"
-                elseif esc == "t" then
-                    out[#out + 1] = "\t"
-                else
-                    out[#out + 1] = esc
-                end
-                pos = pos + 1
-            else
-                out[#out + 1] = c
-                pos = pos + 1
-            end
-        end
-        return table.concat(out)
-    end
-
-    local function parse_number()
-        local start = pos
-        while pos <= len and str:sub(pos, pos):match("[%d%.%-eE%+]") do
-            pos = pos + 1
-        end
-        return tonumber(str:sub(start, pos - 1))
-    end
-
-    local function parse_array()
-        pos = pos + 1
-        local arr = {}
-        skip_ws()
-        if str:sub(pos, pos) == "]" then
-            pos = pos + 1
-            return arr
-        end
-        while pos <= len do
-            arr[#arr + 1] = parse_value()
-            skip_ws()
-            local c = str:sub(pos, pos)
-            if c == "," then
-                pos = pos + 1
-            elseif c == "]" then
-                pos = pos + 1
-                return arr
-            else
-                break
-            end
-        end
-        return arr
-    end
-
-    local function parse_object()
-        pos = pos + 1
-        local obj = {}
-        skip_ws()
-        if str:sub(pos, pos) == "}" then
-            pos = pos + 1
-            return obj
-        end
-        while pos <= len do
-            skip_ws()
-            local key = parse_string()
-            skip_ws()
-            if str:sub(pos, pos) == ":" then
-                pos = pos + 1
-            end
-            obj[key] = parse_value()
-            skip_ws()
-            local c = str:sub(pos, pos)
-            if c == "," then
-                pos = pos + 1
-            elseif c == "}" then
-                pos = pos + 1
-                return obj
-            else
-                break
-            end
-        end
-        return obj
-    end
-
-    parse_value = function()
-        skip_ws()
-        local c = str:sub(pos, pos)
-        if c == '"' then
-            return parse_string()
-        elseif c == "{" then
-            return parse_object()
-        elseif c == "[" then
-            return parse_array()
-        elseif c == "t" then
-            pos = pos + 4
-            return true
-        elseif c == "f" then
-            pos = pos + 5
-            return false
-        elseif c == "n" then
-            pos = pos + 4
-            return nil
-        else
-            return parse_number()
-        end
-    end
-
-    return parse_value()
-end
+    return nil
+end)()
 
 local function to_name_str(val)
     if type(val) == "string" then
@@ -177,156 +45,68 @@ local function to_name_str(val)
     return tostring(val)
 end
 
-local function load_remap_config()
-    local candidates = {
-        CONFIG_PATH,
-        "ue4ss/Mods/TbodDsConfigurer/config.json",
-        "Mods/TbodDsConfigurer/config.json",
-    }
-    for _, path in ipairs(candidates) do
-        local f = io.open(path, "r")
-        if f then
-            local content = f:read("*all")
-            f:close()
-            local ok, parsed = pcall(parse_json, content)
-            if ok and type(parsed) == "table" and type(parsed.remap) == "table" then
-                return parsed.remap
-            end
-        end
-    end
-    return nil
-end
+local DEFAULT_MODCORE_INI = [[
+[DualSense]
+TriggersEnabled=1
+DynamicTriggerPulses=1
+AutoOffInMenus=1
+L2TriggerPreset=1
+L2TriggerStrength=45
+R2TriggerPreset=1
+R2TriggerStrength=45
+HapticsEnabled=1
+HapticsStrength=100
+DirectionalPanning=1
+HapticsCombatEnabled=1
+HapticsCombatStrength=100
+HapticsMovementEnabled=1
+HapticsMovementStrength=100
+HapticsAbilitiesEnabled=1
+HapticsAbilitiesStrength=100
+HapticsAmbientEnabled=1
+HapticsAmbientStrength=100
+DynamicLightbar=1
+LightbarColor=0
+LightbarAnimation=0
+LightbarBrightness=100
+]]
 
--- ============================================================================
--- Part 1: Arbitrary DualSense Button Remapper (Verified UE 5.5 API)
--- ============================================================================
-
-local remaps_applied = false
-
-local function apply_remaps()
-    if remaps_applied then return end
-
-    local remap = load_remap_config()
-    if not remap then
-        print(MOD_NAME .. " No config.json remap found at " .. CONFIG_PATH .. "\n")
+local function ensure_modcore_ini()
+    local f = io.open(INI_CONFIG_PATH, "rb")
+    if f then
+        f:close()
         return
     end
-
-    local active_rules = {}
-    for src_key, dst_key in pairs(remap) do
-        if src_key ~= dst_key then
-            active_rules[#active_rules + 1] = { src = src_key, dst = dst_key }
-        end
-    end
-    if #active_rules == 0 then
-        print(MOD_NAME .. " All buttons at Default Preset; no remap needed.\n")
-        remaps_applied = true
-        return
-    end
-
-    local ok_us, all_us = pcall(FindAllOf, "EnhancedInputUserSettings")
-    if not ok_us or not all_us or #all_us == 0 then
-        print(MOD_NAME .. " No EnhancedInputUserSettings found yet\n")
-        return
-    end
-
-    local ok_p, all_profiles = pcall(FindAllOf, "EnhancedPlayerMappableKeyProfile")
-    if not ok_p or not all_profiles or #all_profiles == 0 then
-        print(MOD_NAME .. " No EnhancedPlayerMappableKeyProfile found yet\n")
-        return
-    end
-
-    for _, us in ipairs(all_us) do
-        if us:IsValid() then
-            for _, prof in ipairs(all_profiles) do
-                if prof:IsValid() then
-                    local snapshots = {}
-                    local total_mappings = 0
-                    for _, rule in ipairs(active_rules) do
-                        local out_names = {}
-                        pcall(function()
-                            prof:GetMappingNamesForKey({ KeyName = FName(rule.src) }, out_names)
-                        end)
-                        local names = {}
-                        if type(out_names) == "table" then
-                            for i = 1, #out_names do
-                                names[#names + 1] = to_name_str(out_names[i])
-                            end
-                        end
-                        if #names > 0 then
-                            snapshots[#snapshots + 1] = {
-                                src = rule.src,
-                                dst = rule.dst,
-                                names = names,
-                            }
-                            total_mappings = total_mappings + #names
-                        end
-                    end
-
-                    if total_mappings > 0 then
-                        local profile_tag_table = nil
-                        local ok_tag, tag_str = pcall(function()
-                            return prof.ProfileIdentifier.TagName:ToString()
-                        end)
-                        if ok_tag and type(tag_str) == "string" and #tag_str > 0 and tag_str ~= "None" then
-                            profile_tag_table = { TagName = FName(tag_str) }
-                        end
-
-                        local applied = 0
-                        for _, entry in ipairs(snapshots) do
-                            for _, mapping_name in ipairs(entry.names) do
-                                local failure = {}
-                                local args = {
-                                    MappingName = FName(mapping_name),
-                                    Slot = 1, -- EPlayerMappableKeySlot::First
-                                    NewKey = { KeyName = FName(entry.dst) },
-                                    bCreateMatchingSlotIfNeeded = false,
-                                    bDeferOnSettingsChangedBroadcast = false,
-                                }
-                                if profile_tag_table then
-                                    args.ProfileId = profile_tag_table
-                                end
-                                local ok_m, err_m = pcall(function()
-                                    us:MapPlayerKey(args, failure)
-                                end)
-                                if ok_m then
-                                    applied = applied + 1
-                                    print(string.format("%s Mapped %s: %s -> %s\n",
-                                        MOD_NAME, mapping_name, entry.src, entry.dst))
-                                else
-                                    print(string.format("%s MapPlayerKey failed for %s: %s\n",
-                                        MOD_NAME, mapping_name, tostring(err_m)))
-                                end
-                            end
-                        end
-
-                        if applied > 0 then
-                            pcall(function() us:ApplySettings() end)
-                            local ok_sub, subs = pcall(FindAllOf, "EnhancedInputLocalPlayerSubsystem")
-                            if ok_sub and subs then
-                                for _, sub in ipairs(subs) do
-                                    if sub:IsValid() then
-                                        pcall(function() sub:RequestRebuildControlMappings(false, 1) end)
-                                    end
-                                end
-                            end
-                            remaps_applied = true
-                            print(string.format("%s Applied %d remapped binding(s) in %s!\n",
-                                MOD_NAME, applied, prof:GetFName():ToString()))
-                            return
-                        end
-                    end
-                end
-            end
-        end
+    local w = io.open(INI_CONFIG_PATH, "wb")
+    if w then
+        w:write(DEFAULT_MODCORE_INI)
+        w:close()
+        print(MOD_NAME .. " Created default config.ini at " .. INI_CONFIG_PATH .. "\n")
+    else
+        print(MOD_NAME .. " WARNING: Could not create config.ini at " .. INI_CONFIG_PATH .. "\n")
     end
 end
 
-local function safe_apply_remaps()
-    local ok, err = pcall(apply_remaps)
-    if not ok then
-        print(MOD_NAME .. " Remap ERROR: " .. tostring(err) .. "\n")
+local function read_modcore_ini()
+    ensure_modcore_ini()
+    local f = io.open(INI_CONFIG_PATH, "r")
+    if not f then return nil end
+    local values = {}
+    local in_section = false
+    for line in f:lines() do
+        local sec = line:match("^%s*%[([^%]]+)%]%s*$")
+        if sec then
+            in_section = (sec == "DualSense")
+        elseif in_section then
+            local k, v = line:match("^%s*([%w_]+)%s*=%s*([^;%r%n]+)")
+            if k and v then
+                v = v:match("^%s*(.-)%s*$")
+                values[k] = tonumber(v) or v
+            end
+        end
     end
+    f:close()
+    return next(values) and values or nil
 end
 
 -- ============================================================================
@@ -348,6 +128,124 @@ local function init_events_log()
 end
 pcall(init_events_log)
 
+local function emit_raw_event(line)
+    local f = io.open(EVENTS_LOG_PATH, "a")
+    if f then
+        f:write(line .. "\n")
+        f:flush()
+        f:close()
+    end
+end
+
+local function emit_bool_cfg(key, val, default_on)
+    if val == nil then return end
+    local on = (tonumber(val) or (default_on and 1 or 0)) ~= 0
+    emit_raw_event(key .. "=" .. (on and "1" or "0"))
+end
+
+local function emit_gain_cfg(key, val, max_gain, default_pct)
+    if val == nil then return end
+    local gain = math.max(0.0, math.min(max_gain, (tonumber(val) or default_pct) / 100.0))
+    emit_raw_event(string.format("%s=%.2f", key, gain))
+end
+
+local function emit_int_cfg(key, val, min_v, max_v, default_v)
+    if val == nil then return end
+    local n = math.floor(math.max(min_v, math.min(max_v, tonumber(val) or default_v)) + 0.5)
+    emit_raw_event(string.format("%s=%d", key, n))
+end
+
+local function emit_modcore_settings(values)
+    if type(values) ~= "table" then return end
+    -- Adaptive Triggers
+    emit_bool_cfg("cfg_triggers_enabled", values.TriggersEnabled, true)
+    emit_bool_cfg("cfg_dynamic_pulses", values.DynamicTriggerPulses, true)
+    emit_bool_cfg("cfg_auto_off_menus", values.AutoOffInMenus, true)
+    emit_int_cfg("cfg_l2_preset", values.L2TriggerPreset, 0, 3, 1)
+    emit_int_cfg("cfg_l2_strength", values.L2TriggerStrength, 0, 100, 45)
+    emit_int_cfg("cfg_r2_preset", values.R2TriggerPreset, 0, 3, 1)
+    emit_int_cfg("cfg_r2_strength", values.R2TriggerStrength, 0, 100, 45)
+    if values.TriggerStrength ~= nil then
+        emit_gain_cfg("cfg_triggers_gain", values.TriggerStrength, 1.0, 100)
+    end
+    -- Haptics
+    emit_bool_cfg("cfg_haptics_enabled", values.HapticsEnabled, true)
+    emit_gain_cfg("cfg_haptics_gain", values.HapticsStrength, 1.5, 100)
+    emit_bool_cfg("cfg_directional_panning", values.DirectionalPanning, true)
+    emit_bool_cfg("cfg_group_combat_enabled", values.HapticsCombatEnabled, true)
+    emit_gain_cfg("cfg_group_combat_gain", values.HapticsCombatStrength, 1.5, 100)
+    emit_bool_cfg("cfg_group_movement_enabled", values.HapticsMovementEnabled, true)
+    emit_gain_cfg("cfg_group_movement_gain", values.HapticsMovementStrength, 1.5, 100)
+    emit_bool_cfg("cfg_group_abilities_enabled", values.HapticsAbilitiesEnabled, true)
+    emit_gain_cfg("cfg_group_abilities_gain", values.HapticsAbilitiesStrength, 1.5, 100)
+    emit_bool_cfg("cfg_group_ambient_enabled", values.HapticsAmbientEnabled, true)
+    emit_gain_cfg("cfg_group_ambient_gain", values.HapticsAmbientStrength, 1.5, 100)
+    -- Lightbar
+    emit_bool_cfg("cfg_lightbar_enabled", values.DynamicLightbar, true)
+    emit_int_cfg("cfg_lightbar_color", values.LightbarColor, 0, 7, 0)
+    emit_int_cfg("cfg_lightbar_anim", values.LightbarAnimation, 0, 3, 0)
+    emit_int_cfg("cfg_lightbar_brightness", values.LightbarBrightness, 0, 100, 100)
+end
+
+-- Apply saved ModCore Settings (config.ini) at startup if present (auto-creates config.ini if missing)
+pcall(function()
+    local saved = read_modcore_ini()
+    if saved then
+        emit_modcore_settings(saved)
+    end
+end)
+
+-- Subscribe to live ModCore Settings Apply notifications (never writes config.ini; DMM owns config.ini)
+pcall(function()
+    if SCRIPTS_DIR then
+        package.path = SCRIPTS_DIR .. "/vendor/?.lua;" .. package.path
+    end
+    local Settings = require("settings_api")
+    Settings.subscribe("TbodDsConfigurer", function(event)
+        local values = event and event.values
+        if type(values) ~= "table" then return end
+        emit_modcore_settings(values)
+    end)
+    print(MOD_NAME .. " Subscribed to ModCore Settings (TbodDsConfigurer)\n")
+end)
+
+-- Register ModCore menu_contributions page via hooks (contract 3: dmm_hooks.lua runs in DMM state)
+local pub_ok, pub_err = pcall(function()
+    if SCRIPTS_DIR then
+        package.path = SCRIPTS_DIR .. "/vendor/?.lua;" .. package.path
+    end
+    local mod_ref = rawget(_G, "ModRef")
+    if not mod_ref then
+        print(MOD_NAME .. " ModRef unavailable; skipping menu_contributions publish\n")
+        return
+    end
+    local mod_root = MOD_DIR:gsub("[/\\]+$", "")
+    local cache_dir = mod_root .. "/cache"
+    pcall(function() os.execute('mkdir -p "' .. cache_dir .. '"') end)
+
+    local hooks_path = (SCRIPTS_DIR and (SCRIPTS_DIR:gsub("[/\\]+$", "") .. "/dmm_hooks.lua"))
+        or (mod_root .. "/Scripts/dmm_hooks.lua")
+
+    local Menu = require("menu_contributions")
+    local pages = Menu.publisher(mod_ref, { id = "TbodDsConfigurer", directory = cache_dir })
+    pages:publish({
+        pages = {
+            {
+                id = "TbodDsConfigurer",
+                name = "DualSense",
+                attach = "TbodDsConfigurer",
+                configDirectory = mod_root,
+                hooks = hooks_path,
+            },
+        },
+    })
+    print(MOD_NAME .. " Published menu_contributions hooks page: " .. hooks_path .. "\n")
+
+end)
+if not pub_ok then
+    print(MOD_NAME .. " menu_contributions ERROR: " .. tostring(pub_err) .. "\n")
+end
+
 local function emit_event(event_name, cooldown_sec)
     local now = os.clock()
     if cooldown_sec and cooldown_sec > 0 then
@@ -366,6 +264,18 @@ local function emit_event(event_name, cooldown_sec)
     end
 end
 
+-- Menu-state tracker: game boots into Main Menu, so start in_menu = true (purely event-driven, zero FindFirstOf polling)
+local current_in_menu = true
+pcall(function() emit_event("menu_open", 0) end)
+
+local function update_menu_state(next_in_menu)
+    if type(next_in_menu) ~= "boolean" then return end
+    if next_in_menu ~= current_in_menu then
+        current_in_menu = next_in_menu
+        emit_event(next_in_menu and "menu_open" or "menu_close", 0)
+    end
+end
+
 local function map_generic_name(raw_name)
     local s = string.lower(raw_name)
     if string.find(s, "draw", 1, true)
@@ -380,6 +290,17 @@ local function map_generic_name(raw_name)
         or string.find(s, "step", 1, true)
         or string.find(s, "foot", 1, true)
     then
+        if string.find(s, "grass", 1, true) or string.find(s, "forest", 1, true) then
+            return "footstep_grass", 0.22
+        elseif string.find(s, "dirt", 1, true) or string.find(s, "mud", 1, true) then
+            return "footstep_dirt", 0.22
+        elseif string.find(s, "rock", 1, true) or string.find(s, "stone", 1, true) then
+            return "footstep_rocks", 0.22
+        elseif string.find(s, "wood", 1, true) then
+            return "footstep_wood", 0.22
+        elseif string.find(s, "water", 1, true) then
+            return "footstep_water", 0.22
+        end
         return "footstep", 0.22
     elseif string.find(s, "ui_", 1, true)
         or string.find(s, "menu", 1, true)
@@ -401,12 +322,12 @@ local function map_generic_name(raw_name)
         or string.find(s, "hitreact", 1, true)
         or string.find(s, "hit_rec", 1, true)
     then
-        return "take_damage", 0.15
+        return "take_damage_light", 0.15
     elseif string.find(s, "impact", 1, true)
         or string.find(s, "hit", 1, true)
         or string.find(s, "slash", 1, true)
     then
-        return "hit_impact", 0.08
+        return "hit_landed", 0.08
     elseif string.find(s, "swing", 1, true)
         or string.find(s, "whoosh", 1, true)
         or string.find(s, "attack", 1, true)
@@ -432,7 +353,7 @@ local function map_generic_name(raw_name)
     elseif string.find(s, "land", 1, true)
         or string.find(s, "jump", 1, true)
     then
-        return "jump_land", 0.15
+        return "landing_light", 0.15
     end
     return nil, 0
 end
@@ -454,63 +375,99 @@ local function handle_named_event(tag, name, fallback_event)
     end
 end
 
+local function is_player_actor(actor)
+    if not actor then return false end
+    local ok, is_player = pcall(function()
+        local ok_g, unwrapped = pcall(function() return actor:get() end)
+        local a = (ok_g and unwrapped) or actor
+        if not a or not a:IsValid() then return false end
+        local ok_pc, controlled = pcall(function() return a:IsPlayerControlled() end)
+        if ok_pc and controlled == true then return true end
+        local aname = string.lower(a:GetFullName())
+        return string.find(aname, "player", 1, true) ~= nil
+            or string.find(aname, "coen", 1, true) ~= nil
+            or string.find(aname, "hero", 1, true) ~= nil
+    end)
+    return ok and is_player == true
+end
+
 local function is_player_mesh(mesh_comp)
     if not mesh_comp then return false end
     local ok, is_player = pcall(function()
         if not mesh_comp:IsValid() then return false end
         local owner = mesh_comp:GetOwner()
-        if not owner or not owner:IsValid() then return false end
-        local oname = string.lower(owner:GetFullName())
-        return string.find(oname, "player", 1, true) ~= nil
-            or string.find(oname, "coen", 1, true) ~= nil
-            or string.find(oname, "hero", 1, true) ~= nil
-    end)
-    return ok and is_player
-end
-
-local function is_player_component(comp)
-    if not comp or not comp:IsValid() then return false end
-    local ok, is_player = pcall(function()
-        local owner = comp:GetOwner()
-        if not owner or not owner:IsValid() then return false end
-        return owner:IsPlayerControlled()
+        return is_player_actor(owner)
     end)
     return ok and is_player == true
 end
 
+local function is_player_component(comp)
+    if not comp then return false end
+    local ok, is_player = pcall(function()
+        local ok_g, unwrapped = pcall(function() return comp:get() end)
+        local c = (ok_g and unwrapped) or comp
+        if not c or not c:IsValid() then return false end
+        local ok_o, owner = pcall(function() return c:GetOwner() end)
+        if ok_o and owner and owner:IsValid() then
+            return is_player_actor(owner)
+        end
+        return is_player_actor(c)
+    end)
+    return ok and is_player == true
+end
+
+local hooked_paths = {}
+
 local function register_safe_hook(func_path, callback)
-    local ok = pcall(function()
+    if hooked_paths[func_path] then return end
+    local ok, err = pcall(function()
         RegisterHook(func_path, function(...)
             pcall(callback, ...)
         end)
     end)
     if ok then
-        print(MOD_NAME .. " Hooked " .. func_path .. "\n")
+        hooked_paths[func_path] = true
+        print(string.format("%s Hooked %s\n", MOD_NAME, func_path))
+    else
+        print(string.format("%s Hook FAILED %s: %s\n", MOD_NAME, func_path, tostring(err)))
     end
 end
 
 ExecuteWithDelay(4000, function()
     ExecuteInGameThread(function()
-        -- Remapper hooks
-        register_safe_hook("/Script/Engine.PlayerController:ClientRestart", function()
-            ExecuteWithDelay(1500, function()
-                ExecuteInGameThread(safe_apply_remaps)
+        -- Gameplay entry detection on character spawn (event-driven, zero FindFirstOf)
+        register_safe_hook("/Script/Engine.PlayerController:ClientRestart", function(_self_pc, NewPawn)
+            local is_gameplay_pawn = false
+            pcall(function()
+                local pawn = NewPawn and NewPawn:get()
+                if pawn and pawn:IsValid() then
+                    local full = string.lower(pawn:GetFullName())
+                    if not string.find(full, "menu", 1, true) then
+                        is_gameplay_pawn = true
+                    end
+                end
             end)
+            if is_gameplay_pawn then
+                ExecuteWithDelay(1500, function()
+                    update_menu_state(false)
+                end)
+            else
+                update_menu_state(true)
+            end
         end)
-        safe_apply_remaps()
 
         -- 1. UE5 ForceFeedback hooks (captures every rumble/vibration asset played by the game)
         register_safe_hook("/Script/Engine.PlayerController:ClientPlayForceFeedback_Internal", function(_self, ForceFeedbackEffect)
             local eff = ForceFeedbackEffect and ForceFeedbackEffect:get()
             if eff and eff:IsValid() then
-                handle_named_event("ForceFeedback", eff:GetFName():ToString(), "hit_impact")
+                handle_named_event("ForceFeedback", eff:GetFName():ToString(), "hit_landed")
             end
         end)
 
         register_safe_hook("/Script/Engine.PlayerController:K2_ClientPlayForceFeedback", function(_self, ForceFeedbackEffect)
             local eff = ForceFeedbackEffect and ForceFeedbackEffect:get()
             if eff and eff:IsValid() then
-                handle_named_event("ForceFeedback", eff:GetFName():ToString(), "hit_impact")
+                handle_named_event("ForceFeedback", eff:GetFName():ToString(), "hit_landed")
             end
         end)
 
@@ -528,25 +485,38 @@ ExecuteWithDelay(4000, function()
         end)
 
         -- 2. UE5 AnimNotify hooks (player animations: sword draw, footsteps, swings, rolls, landings)
-        register_safe_hook("/Script/Engine.AnimNotify:Received_Notify", function(self_notify, MeshComp, Animation)
+        local function on_anim_notify(self_notify, MeshComp, Animation)
             local mesh = MeshComp and MeshComp:get()
             if not is_player_mesh(mesh) then return end
             local n_name = self_notify and self_notify:IsValid() and self_notify:GetFName():ToString() or ""
             local anim = Animation and Animation:get()
             local a_name = anim and anim:IsValid() and anim:GetFName():ToString() or ""
-            local combined = n_name .. " " .. a_name
-            handle_named_event("AnimNotify", combined, nil)
-        end)
+            handle_named_event("AnimNotify", n_name .. " " .. a_name, nil)
+        end
 
-        register_safe_hook("/Script/Engine.AnimNotifyState:Received_NotifyBegin", function(self_notify, MeshComp, Animation)
-            local mesh = MeshComp and MeshComp:get()
-            if not is_player_mesh(mesh) then return end
-            local n_name = self_notify and self_notify:IsValid() and self_notify:GetFName():ToString() or ""
-            local anim = Animation and Animation:get()
-            local a_name = anim and anim:IsValid() and anim:GetFName():ToString() or ""
-            local combined = n_name .. " " .. a_name
-            handle_named_event("AnimNotifyState", combined, nil)
-        end)
+        register_safe_hook("/Script/Engine.AnimNotify:Received_Notify", on_anim_notify)
+        register_safe_hook("/Script/Engine.AnimNotifyState:Received_NotifyBegin", on_anim_notify)
+
+        local footstep_notify_samples = 0
+        local function on_footstep_notify(self_notify, p1, p2)
+            local mesh = p1 and p1:get()
+            if mesh and is_player_mesh(mesh) then
+                emit_event("footstep", 0.22)
+                return
+            end
+            local mesh2 = p2 and p2:get()
+            if mesh2 and is_player_mesh(mesh2) then
+                emit_event("footstep", 0.22)
+                return
+            end
+            if footstep_notify_samples < 5 then
+                footstep_notify_samples = footstep_notify_samples + 1
+                print(string.format("%s [FootstepNotify sample] p1=%s p2=%s\n",
+                    MOD_NAME, tostring(mesh), tostring(mesh2)))
+            end
+        end
+        register_safe_hook("/Script/RebelAudio.AnimNotify_AudioFootstepTaggedBase:VFXFootsteps", on_footstep_notify)
+        register_safe_hook("/Script/RebelAudio.AnimNotify_AudioFootstepTaggedBase:GetPMFromLineTrace", on_footstep_notify)
 
         -- 3. CommonUI native C++ button click/focus micro-ticks
         register_safe_hook("/Script/CommonUI.CommonButtonBase:HandleButtonClicked", function()
@@ -558,18 +528,22 @@ ExecuteWithDelay(4000, function()
         end)
 
         -- 4. Engine.Character native C++ movement hooks (jump / land)
-        register_safe_hook("/Script/Engine.Character:Jump", function()
+        register_safe_hook("/Script/Engine.Character:Jump", function(self_char)
+            if not is_player_actor(self_char) then return end
             emit_event("jump_takeoff", 0.15)
         end)
 
-        register_safe_hook("/Script/Engine.Character:OnLanded", function()
+        register_safe_hook("/Script/Engine.Character:OnLanded", function(self_char)
+            if not is_player_actor(self_char) then return end
             emit_event("landing_light", 0.15)
         end)
 
         -- 5. Pause state (auto-relaxes L2/R2 adaptive triggers in menus)
-        register_safe_hook("/Script/Engine.PlayerController:SetPaused", function(_self, bPaused)
+        register_safe_hook("/Script/Engine.GameplayStatics:SetGamePaused", function(_self, _world_ctx, bPaused)
             local paused = bPaused and bPaused:get()
-            emit_event(paused and "menu_open" or "menu_close", 0.05)
+            if paused ~= nil then
+                update_menu_state(paused == true)
+            end
         end)
 
         -- 6. Combat & Montages (DogwoodCombat / Dawnwalker)
@@ -577,23 +551,26 @@ ExecuteWithDelay(4000, function()
             if not is_player_component(self_comp) then return end
             local m = Montage and Montage:get()
             if not m or not m:IsValid() then return end
-            local name = m:GetFName():ToString()
-            if string.find(name, "_Parry_", 1, true) or string.find(name, "ParryReaction", 1, true) then
+            local raw = m:GetFName():ToString()
+            local name = string.lower(raw)
+            if string.find(name, "parry", 1, true) or string.find(name, "deflect", 1, true) then
                 emit_event("parry", 0.12)
-            elseif string.find(name, "OmniBlock", 1, true) then
+            elseif string.find(name, "omniblock", 1, true) then
                 emit_event("omni_block", 0.10)
-            elseif string.find(name, "_Block_", 1, true) then
+            elseif string.find(name, "block", 1, true) or string.find(name, "guard", 1, true) then
                 emit_event("block", 0.10)
-            elseif string.find(name, "HitHeavy", 1, true) then
+            elseif string.find(name, "hitheavy", 1, true) or string.find(name, "heavyhit", 1, true) or string.find(name, "stagger", 1, true) or string.find(name, "knock", 1, true) then
                 emit_event("take_damage_heavy", 0.14)
-            elseif string.find(name, "_Hit_", 1, true) then
+            elseif string.find(name, "hit", 1, true) or string.find(name, "hurt", 1, true) or string.find(name, "damage", 1, true) then
                 emit_event("take_damage_light", 0.14)
-            elseif string.find(name, "Finisher", 1, true) then
+            elseif string.find(name, "finisher", 1, true) or string.find(name, "exec", 1, true) then
                 emit_event("finisher", 0.20)
-            elseif string.find(name, "WeaponArt", 1, true) then
+            elseif string.find(name, "weaponart", 1, true) or string.find(name, "ability", 1, true) or string.find(name, "skill", 1, true) then
                 emit_event("weapon_art", 0.15)
-            elseif string.find(name, "_AA_", 1, true) or string.find(name, "_Attack_", 1, true) then
+            elseif string.find(name, "_aa_", 1, true) or string.find(name, "attack", 1, true) or string.find(name, "slash", 1, true) or string.find(name, "swing", 1, true) or string.find(name, "combo", 1, true) or string.find(name, "claw", 1, true) or string.find(name, "strike", 1, true) then
                 emit_event("melee_swing", 0.10)
+            else
+                handle_named_event("CombatMontage", raw, nil)
             end
         end)
 
@@ -607,14 +584,24 @@ ExecuteWithDelay(4000, function()
             end
         end)
 
-        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:OnCombatStarted", function(self_comp)
+        register_safe_hook("/Script/DogwoodCombat.PlayerCombatComponent:OnCombatStarted", function(self_comp)
             if not is_player_component(self_comp) then return end
             emit_event("combat_enter", 0.10)
         end)
 
-        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:OnCombatEnded", function(self_comp)
+        register_safe_hook("/Script/DogwoodCombat.PlayerCombatComponent:OnCombatEnded", function(self_comp)
             if not is_player_component(self_comp) then return end
             emit_event("combat_exit", 0.10)
+        end)
+
+        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:PlayBlockParryReaction", function(self_comp)
+            if not is_player_component(self_comp) then return end
+            emit_event("parry", 0.12)
+        end)
+
+        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:ReactToHit", function(self_comp)
+            if not is_player_component(self_comp) then return end
+            emit_event("take_damage_light", 0.15)
         end)
 
         register_safe_hook("/Script/DogwoodCombat.WoundContainerComponent:InflictWound", function(self_comp)
@@ -622,7 +609,7 @@ ExecuteWithDelay(4000, function()
             emit_event("take_damage_heavy", 0.14)
         end)
 
-        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:OnCharacterDied", function(self_comp)
+        register_safe_hook("/Script/DogwoodCombat.PlayerCombatComponent:OnCharacterDied", function(self_comp)
             if is_player_component(self_comp) then
                 emit_event("player_death", 0.50)
             else
@@ -630,27 +617,51 @@ ExecuteWithDelay(4000, function()
             end
         end)
 
-        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:SetDesiredBlockState", function(self_comp)
+        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:Kill", function(self_comp)
+            if is_player_component(self_comp) then
+                emit_event("player_death", 0.50)
+            else
+                emit_event("kill", 0.15)
+            end
+        end)
+
+        register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:SetDesiredBlockState", function(self_comp, bNewState)
             if not is_player_component(self_comp) then return end
+            local state = bNewState and bNewState:get()
+            if state == false then return end
             emit_event("block", 0.12)
         end)
 
-        register_safe_hook("/Script/DogwoodCombat.PlayerCombatComponent:OnDodge", function()
+        register_safe_hook("/Script/DogwoodCombat.PlayerCombatComponent:OnDodge", function(self_comp)
+            if not is_player_component(self_comp) then return end
             emit_event("dodge", 0.15)
         end)
 
-        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnDodge", function()
-            emit_event("dodge", 0.15)
-        end)
-
-        -- 7. Core Abilities (Focus, Shadowstep, Drink Blood)
-        register_safe_hook("/Script/DogwoodCombat.CombatFocusComponent:OnFocusModeEntered", function()
-            emit_event("focus_enter", 0.05)
-        end)
-
-        register_safe_hook("/Script/DogwoodCombat.CombatFocusComponent:OnFocusModeExited", function()
+        -- 7. Core Abilities (Focus, Shadowstep, Drink Blood, ClawRide)
+        local in_focus_mode = false
+        local function emit_focus_enter()
+            if not in_focus_mode then
+                in_focus_mode = true
+                emit_event("focus_enter", 0.05)
+                emit_event("focus_mode", 0.15)
+            end
+        end
+        local function emit_focus_exit()
+            if in_focus_mode then
+                in_focus_mode = false
+            end
             emit_event("focus_exit", 0.05)
-        end)
+        end
+
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnFocusModeStart", emit_focus_enter)
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:CallOnFocusModeStarted", emit_focus_enter)
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnFocusSphereStarted", emit_focus_enter)
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnFocusModeEnd", emit_focus_exit)
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:EndFocusMode", emit_focus_exit)
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:CallOnFocusModeEnded", emit_focus_exit)
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnFocusSphereEnded", emit_focus_exit)
+        register_safe_hook("/Script/DogwoodCombat.CombatFocusComponent:OnFocusModeEntered", emit_focus_enter)
+        register_safe_hook("/Script/DogwoodCombat.CombatFocusComponent:OnFocusModeExited", emit_focus_exit)
 
         register_safe_hook("/Script/Dawnwalker.DWCharacterShadowstepComponent:StartShadowstep", function()
             emit_event("shadowstep", 0.15)
@@ -664,20 +675,49 @@ ExecuteWithDelay(4000, function()
             emit_event("lightbar rest", 0.10)
         end)
 
-        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnClawRideStart", function()
+        register_safe_hook("/Script/Dawnwalker.DWCharacterClawRideComponent:RequestClawRide", function(self_comp)
+            if not is_player_component(self_comp) then return end
             emit_event("claw_slide", 0.20)
         end)
 
-        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnIsPlayerVampireChanged", function()
-            emit_event("special_ability", 0.20)
+        register_safe_hook("/Script/Dawnwalker.DWCharacterClawRideComponent:OnClawRideInput", function(self_comp)
+            if not is_player_component(self_comp) then return end
+            emit_event("claw_slide", 0.20)
         end)
 
-        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnPlayerFormChanged", function()
-            emit_event("special_ability", 0.20)
+        register_safe_hook("/Script/Dawnwalker.DWCharacterClawRideComponent:OnHitReceived", function(self_comp)
+            if not is_player_component(self_comp) then return end
+            emit_event("take_damage_light", 0.15)
         end)
 
-        register_safe_hook("/Script/Dawnwalker.FallDamageComponent:DealFallDamage", function()
+        register_safe_hook("/Script/Dawnwalker.DWCharacterClawRideComponent:ExitClawRideGracefully", function(self_comp)
+            if not is_player_component(self_comp) then return end
+            emit_event("landing_light", 0.15)
+        end)
+
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnClawRideStart", function(self_char)
+            if not is_player_actor(self_char) then return end
+            emit_event("claw_slide", 0.20)
+        end)
+
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:DealFallDamage", function(self_char)
+            if not is_player_actor(self_char) then return end
             emit_event("landing_heavy", 0.20)
+        end)
+
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnCombatModeChanged", function(self_char, bInCombat)
+            if not is_player_actor(self_char) then return end
+            local active = bInCombat and bInCombat:get()
+            if active == true then
+                emit_event("combat_enter", 0.10)
+            elseif active == false then
+                emit_event("combat_exit", 0.10)
+            end
+        end)
+
+        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnCharacterDied", function(self_char)
+            if not is_player_actor(self_char) then return end
+            emit_event("player_death", 0.50)
         end)
 
         -- 8. Camera Shake Landings & General Shakes
@@ -710,11 +750,62 @@ ExecuteWithDelay(4000, function()
             emit_event("native_rumble", 0.10)
         end)
 
-        -- 10. Wwise Blueprint fallback hooks
-        register_safe_hook("/Script/AkAudio.AkGameplayStatics:PostEvent", function(_self, AkEvent)
+        -- 10. Wwise Blueprint & Component hooks (footsteps, weapon draw, environmental cues)
+        register_safe_hook("/Script/AkAudio.AkGameplayStatics:PostEvent", function(_self, AkEvent, Actor)
             local ev = AkEvent and AkEvent:get()
-            if ev and ev:IsValid() then
-                handle_named_event("AkEvent", ev:GetFName():ToString(), nil)
+            if not (ev and ev:IsValid()) then return end
+            local ev_name = ev:GetFName():ToString()
+            local actor = Actor and Actor:get()
+            if actor and actor:IsValid() and not is_player_actor(actor) then
+                local mapped = map_generic_name(ev_name)
+                if mapped and string.find(mapped, "footstep", 1, true) then
+                    return
+                end
+            end
+            handle_named_event("AkEvent", ev_name, nil)
+        end)
+
+        local ak_sample_seen = {}
+        local ak_sample_count = 0
+
+        register_safe_hook("/Script/AkAudio.AkGameObject:PostAkEvent", function(self_comp, AkEvent, _CallbackMask, _PostEventCallback, InEventName)
+            local ev = AkEvent and AkEvent:get()
+            local ev_name = (ev and ev:IsValid()) and ev:GetFName():ToString() or ""
+            if #ev_name == 0 and InEventName then
+                local in_str = to_name_str(InEventName:get())
+                if in_str and #in_str > 0 and in_str ~= "nil" and in_str ~= "None" then
+                    ev_name = in_str
+                end
+            end
+            local is_player = is_player_component(self_comp)
+            if #ev_name > 0 and ak_sample_count < 15 and not ak_sample_seen[ev_name] then
+                ak_sample_seen[ev_name] = true
+                ak_sample_count = ak_sample_count + 1
+                print(string.format("%s [PostAkEvent sample] %s (player=%s)\n", MOD_NAME, ev_name, tostring(is_player)))
+            end
+            if not is_player then return end
+            if #ev_name > 0 then
+                handle_named_event("AkGameObjEvent", ev_name, nil)
+            end
+        end)
+
+        register_safe_hook("/Script/AkAudio.AkGameObject:PostAssociatedAkEvent", function(self_comp)
+            if not is_player_component(self_comp) then return end
+            local ok_g, unwrapped = pcall(function() return self_comp:get() end)
+            local comp = (ok_g and unwrapped) or self_comp
+            local ev_name = ""
+            pcall(function()
+                if comp and comp:IsValid() then
+                    local assoc = comp.AkAudioEvent
+                    if assoc and assoc:IsValid() then
+                        ev_name = assoc:GetFName():ToString()
+                    else
+                        ev_name = comp:GetFName():ToString()
+                    end
+                end
+            end)
+            if #ev_name > 0 then
+                handle_named_event("AkAssocEvent", ev_name, nil)
             end
         end)
     end)
