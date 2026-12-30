@@ -589,4 +589,28 @@ mod tests {
         assert!(!det.update(TouchpadFrame { touch0: pt(true, 3, 1030, 860), touch1: off, touchpad_clicked: false }, 360));
         assert!(!det.update(TouchpadFrame { touch0: off, touch1: off, touchpad_clicked: false }, 420));
     }
+
+    #[test]
+    fn explicit_cooldown_and_edge_cases_reject_cleanly() {
+        let mut det = DoubleTapDetector::new();
+        let off = pt(false, 0, 0, 0);
+
+        // Explicit cooldown blocks double-tap until expiry
+        det.set_cooldown_until(1000);
+        assert!(!det.update(TouchpadFrame { touch0: pt(true, 1, 500, 500), touch1: off, touchpad_clicked: false }, 500));
+        assert!(!det.update(TouchpadFrame { touch0: off, touch1: off, touchpad_clicked: false }, 550));
+        assert!(!det.update(TouchpadFrame { touch0: pt(true, 2, 500, 500), touch1: off, touchpad_clicked: false }, 620));
+        assert!(!det.update(TouchpadFrame { touch0: off, touch1: off, touchpad_clicked: false }, 680));
+
+        // Multi-finger (touch1 active) is rejected
+        assert!(!det.update(TouchpadFrame { touch0: pt(true, 3, 500, 500), touch1: pt(true, 4, 900, 500), touchpad_clicked: false }, 1200));
+        assert!(!det.update(TouchpadFrame { touch0: off, touch1: off, touchpad_clicked: false }, 1250));
+        assert!(!det.update(TouchpadFrame { touch0: pt(true, 5, 500, 500), touch1: off, touchpad_clicked: false }, 1320));
+        assert!(!det.update(TouchpadFrame { touch0: off, touch1: off, touchpad_clicked: false }, 1380));
+
+        // Truncated or unknown HID reports return None
+        assert_eq!(decode_dualsense_report(&[0x01; 40]), None);
+        assert_eq!(decode_dualsense_report(&[0x31; 41]), None);
+        assert_eq!(decode_dualsense_report(&[0x05; 64]), None);
+    }
 }

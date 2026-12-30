@@ -1717,4 +1717,117 @@ mod tests {
             (expected_l2, expected_r2)
         );
     }
+
+    #[test]
+    fn modcore_all_22_cfg_ipc_keys_and_boundaries_parse_correctly() {
+        // Triggers tab (7 fields)
+        assert_eq!(parse_event_line("cfg_triggers_enabled=0"), Some(DaemonCommand::CfgTriggersEnabled(false)));
+        assert_eq!(parse_event_line("cfg_triggers_enabled=1"), Some(DaemonCommand::CfgTriggersEnabled(true)));
+        assert_eq!(parse_event_line("cfg_dynamic_pulses=0"), Some(DaemonCommand::CfgDynamicPulses(false)));
+        assert_eq!(parse_event_line("cfg_dynamic_pulses=1"), Some(DaemonCommand::CfgDynamicPulses(true)));
+        assert_eq!(parse_event_line("cfg_auto_off_menus=0"), Some(DaemonCommand::CfgAutoOffInMenus(false)));
+        assert_eq!(parse_event_line("cfg_auto_off_menus=1"), Some(DaemonCommand::CfgAutoOffInMenus(true)));
+        for (idx, preset) in TriggerPreset::ALL.iter().enumerate() {
+            assert_eq!(parse_event_line(&format!("cfg_l2_preset={idx}")), Some(DaemonCommand::CfgL2Preset(*preset)));
+            assert_eq!(parse_event_line(&format!("cfg_r2_preset={idx}")), Some(DaemonCommand::CfgR2Preset(*preset)));
+        }
+        assert_eq!(parse_event_line("cfg_l2_preset=4"), None);
+        assert_eq!(parse_event_line("cfg_r2_preset=99"), None);
+        assert_eq!(parse_event_line("cfg_l2_strength=0"), Some(DaemonCommand::CfgL2Strength(0)));
+        assert_eq!(parse_event_line("cfg_l2_strength=100"), Some(DaemonCommand::CfgL2Strength(100)));
+        assert_eq!(parse_event_line("cfg_l2_strength=150"), Some(DaemonCommand::CfgL2Strength(100)));
+        assert_eq!(parse_event_line("cfg_r2_strength=45"), Some(DaemonCommand::CfgR2Strength(45)));
+        assert_eq!(parse_event_line("cfg_r2_strength=200"), Some(DaemonCommand::CfgR2Strength(100)));
+
+        // Haptics tab (11 fields)
+        assert_eq!(parse_event_line("cfg_haptics_enabled=0"), Some(DaemonCommand::CfgHapticsEnabled(false)));
+        assert_eq!(parse_event_line("cfg_haptics_gain=0.00"), Some(DaemonCommand::CfgHapticsGain(0.0)));
+        assert_eq!(parse_event_line("cfg_haptics_gain=1.50"), Some(DaemonCommand::CfgHapticsGain(1.5)));
+        assert_eq!(parse_event_line("cfg_haptics_gain=2.50"), Some(DaemonCommand::CfgHapticsGain(1.5)));
+        assert_eq!(parse_event_line("cfg_haptics_gain=NaN"), None);
+        assert_eq!(parse_event_line("cfg_directional_panning=0"), Some(DaemonCommand::CfgDirectionalPanning(false)));
+        for (idx, key) in ["combat", "movement", "abilities", "ambient"].iter().enumerate() {
+            assert_eq!(
+                parse_event_line(&format!("cfg_group_{key}_enabled=0")),
+                Some(DaemonCommand::CfgGroupEnabled(idx, false))
+            );
+            assert_eq!(
+                parse_event_line(&format!("cfg_group_{key}_enabled=1")),
+                Some(DaemonCommand::CfgGroupEnabled(idx, true))
+            );
+            assert_eq!(
+                parse_event_line(&format!("cfg_group_{key}_gain=1.50")),
+                Some(DaemonCommand::CfgGroupGain(idx, 1.5))
+            );
+            assert_eq!(
+                parse_event_line(&format!("cfg_group_{key}_gain=-0.50")),
+                Some(DaemonCommand::CfgGroupGain(idx, 0.0))
+            );
+        }
+
+        // Lightbar tab (4 fields)
+        assert_eq!(parse_event_line("cfg_lightbar_enabled=1"), Some(DaemonCommand::CfgLightbarEnabled(true)));
+        let colors = [
+            LightbarColor::Dynamic,
+            LightbarColor::Blue,
+            LightbarColor::Red,
+            LightbarColor::Purple,
+            LightbarColor::Green,
+            LightbarColor::Gold,
+            LightbarColor::Cyan,
+            LightbarColor::White,
+        ];
+        for (idx, col) in colors.iter().enumerate() {
+            assert_eq!(parse_event_line(&format!("cfg_lightbar_color={idx}")), Some(DaemonCommand::CfgLightbarColor(*col)));
+        }
+        assert_eq!(parse_event_line("cfg_lightbar_color=8"), None);
+        let anims = [
+            LightbarAnimation::Solid,
+            LightbarAnimation::Breathing,
+            LightbarAnimation::FastPulse,
+            LightbarAnimation::Rainbow,
+        ];
+        for (idx, anim) in anims.iter().enumerate() {
+            assert_eq!(parse_event_line(&format!("cfg_lightbar_anim={idx}")), Some(DaemonCommand::CfgLightbarAnimation(*anim)));
+        }
+        assert_eq!(parse_event_line("cfg_lightbar_anim=4"), None);
+        assert_eq!(parse_event_line("cfg_lightbar_brightness=0"), Some(DaemonCommand::CfgLightbarBrightness(0)));
+        assert_eq!(parse_event_line("cfg_lightbar_brightness=100"), Some(DaemonCommand::CfgLightbarBrightness(100)));
+        assert_eq!(parse_event_line("cfg_lightbar_brightness=150"), Some(DaemonCommand::CfgLightbarBrightness(100)));
+    }
+
+    #[test]
+    fn trigger_presets_and_strength_matrix_all_combinations() {
+        let mut cfg = AppConfig::default();
+        cfg.haptics.triggers_enabled = true;
+        cfg.haptics.auto_off_in_menus = true;
+
+        for l2_p in TriggerPreset::ALL {
+            for r2_p in TriggerPreset::ALL {
+                for strength in [0u8, 45, 100] {
+                    cfg.l2_trigger = crate::config::TriggerConfig { preset: l2_p, strength };
+                    cfg.r2_trigger = crate::config::TriggerConfig { preset: r2_p, strength };
+                    let (l2, r2) = effective_trigger_blocks(&cfg, false, 1.0, None, None);
+                    if l2_p == TriggerPreset::Off || strength == 0 {
+                        assert_eq!(l2, OFF_BLOCK);
+                    } else {
+                        assert_eq!(l2[0], 0x21);
+                    }
+                    if r2_p == TriggerPreset::Off || strength == 0 {
+                        assert_eq!(r2, OFF_BLOCK);
+                    } else {
+                        assert_eq!(r2[0], 0x21);
+                    }
+                    // In menu with AutoOffInMenus=1, always OFF_BLOCK
+                    assert_eq!(effective_trigger_blocks(&cfg, true, 1.0, None, None), (OFF_BLOCK, OFF_BLOCK));
+                }
+            }
+        }
+
+        // Master triggers disabled overrides everything
+        cfg.haptics.triggers_enabled = false;
+        cfg.l2_trigger = crate::config::TriggerConfig { preset: TriggerPreset::Firm, strength: 100 };
+        cfg.r2_trigger = crate::config::TriggerConfig { preset: TriggerPreset::Firm, strength: 100 };
+        assert_eq!(effective_trigger_blocks(&cfg, false, 1.0, None, None), (OFF_BLOCK, OFF_BLOCK));
+    }
 }

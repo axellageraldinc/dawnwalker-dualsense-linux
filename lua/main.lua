@@ -266,6 +266,9 @@ end
 
 -- Menu-state tracker: game boots into Main Menu, so start in_menu = true (purely event-driven, zero FindFirstOf polling)
 local current_in_menu = true
+local is_paused = false
+local restart_seq = 0
+local in_focus_mode = false
 pcall(function() emit_event("menu_open", 0) end)
 
 local function update_menu_state(next_in_menu)
@@ -274,6 +277,14 @@ local function update_menu_state(next_in_menu)
         current_in_menu = next_in_menu
         emit_event(next_in_menu and "menu_open" or "menu_close", 0)
     end
+end
+
+local function reset_gameplay_states()
+    if in_focus_mode then
+        in_focus_mode = false
+    end
+    emit_event("focus_exit", 0)
+    emit_event("combat_exit", 0)
 end
 
 local function map_generic_name(raw_name)
@@ -437,6 +448,10 @@ ExecuteWithDelay(4000, function()
     ExecuteInGameThread(function()
         -- Gameplay entry detection on character spawn (event-driven, zero FindFirstOf)
         register_safe_hook("/Script/Engine.PlayerController:ClientRestart", function(_self_pc, NewPawn)
+            restart_seq = restart_seq + 1
+            local seq = restart_seq
+            is_paused = false
+            reset_gameplay_states()
             local is_gameplay_pawn = false
             pcall(function()
                 local pawn = NewPawn and NewPawn:get()
@@ -449,7 +464,9 @@ ExecuteWithDelay(4000, function()
             end)
             if is_gameplay_pawn then
                 ExecuteInGameThreadWithDelay(1500, function()
-                    update_menu_state(false)
+                    if seq == restart_seq and not is_paused then
+                        update_menu_state(false)
+                    end
                 end)
             else
                 update_menu_state(true)
@@ -496,7 +513,11 @@ ExecuteWithDelay(4000, function()
         register_safe_hook("/Script/Engine.GameplayStatics:SetGamePaused", function(_self, _world_ctx, bPaused)
             local paused = bPaused and bPaused:get()
             if paused ~= nil then
-                update_menu_state(paused == true)
+                is_paused = (paused == true)
+                if is_paused then
+                    restart_seq = restart_seq + 1
+                end
+                update_menu_state(is_paused)
             end
         end)
 
@@ -560,6 +581,7 @@ ExecuteWithDelay(4000, function()
 
         register_safe_hook("/Script/DogwoodCombat.PlayerCombatComponent:OnCharacterDied", function(self_comp)
             if is_player_component(self_comp) then
+                reset_gameplay_states()
                 emit_event("player_death", 0.50)
             else
                 emit_event("kill", 0.15)
@@ -568,6 +590,7 @@ ExecuteWithDelay(4000, function()
 
         register_safe_hook("/Script/DogwoodCombat.CombatComponentBase:Kill", function(self_comp)
             if is_player_component(self_comp) then
+                reset_gameplay_states()
                 emit_event("player_death", 0.50)
             else
                 emit_event("kill", 0.15)
@@ -587,7 +610,6 @@ ExecuteWithDelay(4000, function()
         end)
 
         -- 7. Core Abilities (Focus, Shadowstep, Drink Blood, ClawRide)
-        local in_focus_mode = false
         local function emit_focus_enter()
             if not in_focus_mode then
                 in_focus_mode = true
@@ -657,6 +679,7 @@ ExecuteWithDelay(4000, function()
 
         register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnCharacterDied", function(self_char)
             if not is_player_actor(self_char) then return end
+            reset_gameplay_states()
             emit_event("player_death", 0.50)
         end)
 
