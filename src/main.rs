@@ -3,6 +3,7 @@ mod config;
 mod haptics;
 mod hid;
 mod installer;
+mod touchpad;
 
 use app::TbodApp;
 use eframe::egui;

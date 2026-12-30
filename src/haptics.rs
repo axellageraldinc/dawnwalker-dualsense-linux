@@ -809,6 +809,22 @@ pub fn events_log_path_for(game_dir: Option<&str>) -> PathBuf {
     runtime_dir().join("events.log")
 }
 
+pub fn tp_commands_log_path_for(game_dir: Option<&str>) -> PathBuf {
+    if let Some(dir) = game_dir {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir)
+                .join("Dawnwalker")
+                .join("Binaries")
+                .join("Win64")
+                .join("ue4ss")
+                .join("Mods")
+                .join("TbodDsConfigurer")
+                .join("tp_commands.log");
+        }
+    }
+    runtime_dir().join("tp_commands.log")
+}
+
 #[allow(dead_code)]
 pub fn events_log_path() -> PathBuf {
     let cfg = AppConfig::load_from_disk();
@@ -1062,7 +1078,15 @@ pub fn run_daemon() -> Result<(), String> {
     if !log_path.exists() {
         let _ = File::create(&log_path);
     }
-    println!("[tbod-ds-daemon] started: events_log={}", log_path.display());
+    let tp_log_path = tp_commands_log_path_for(cfg.game_dir.as_deref());
+    let tp_stop = Arc::new(AtomicBool::new(false));
+    let tp_handle = crate::touchpad::spawn_touchpad_reader(tp_log_path.clone(), Arc::clone(&tp_stop));
+
+    println!(
+        "[tbod-ds-daemon] started: events_log={}, tp_commands_log={}",
+        log_path.display(),
+        tp_log_path.display()
+    );
     let _ = std::io::stdout().flush();
 
     ensure_dualsense_audio_ready();
@@ -1427,7 +1451,9 @@ pub fn run_daemon() -> Result<(), String> {
     let reset_report = hid::build_raw_report(&OFF_BLOCK, &OFF_BLOCK, Some([0, 0, 0]));
     let _ = hid::send_trigger_report(&reset_report);
 
+    tp_stop.store(true, Ordering::Relaxed);
     let _ = fs::remove_file(daemon_pid_path());
+    let _ = tp_handle.join();
     let _ = audio_handle.join();
     Ok(())
 }

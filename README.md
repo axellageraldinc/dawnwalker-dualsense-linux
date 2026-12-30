@@ -26,6 +26,8 @@ Native **Linux** Sony DualSense & DualSense Edge integration for **The Blood of 
   - Standalone `eframe`/`egui` GUI for testing all 40 haptic waveforms, previewing trigger presets, and one-click UE4SS mod installation.
 - **`LD_PRELOAD` HID Guard (`libtbod_hid_guard.so`)**
   - Strips legacy rumble (`0x01`, `0x02`) and trigger override (`0x04`, `0x08`) flags from Wine/Proton's `/dev/hidraw*` writes so Proton never clobbers your adaptive triggers or lightbar.
+- **Touchpad Double-Tap Exploration Ping (`src/touchpad.rs`)**
+  - Read-only `/dev/hidraw*` DualSense touchpad listener that detects double-taps and emits `tp_ping_objective` events to `tp_commands.log` for **Dawnwalker Immersive HUD** Exploration Ping.
 
 ---
 
