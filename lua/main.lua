@@ -448,7 +448,7 @@ ExecuteWithDelay(4000, function()
                 end
             end)
             if is_gameplay_pawn then
-                ExecuteWithDelay(1500, function()
+                ExecuteInGameThreadWithDelay(1500, function()
                     update_menu_state(false)
                 end)
             else
@@ -484,58 +484,12 @@ ExecuteWithDelay(4000, function()
             end
         end)
 
-        -- 2. UE5 AnimNotify hooks (player animations: sword draw, footsteps, swings, rolls, landings)
-        local function on_anim_notify(self_notify, MeshComp, Animation)
-            local mesh = MeshComp and MeshComp:get()
-            if not is_player_mesh(mesh) then return end
-            local n_name = self_notify and self_notify:IsValid() and self_notify:GetFName():ToString() or ""
-            local anim = Animation and Animation:get()
-            local a_name = anim and anim:IsValid() and anim:GetFName():ToString() or ""
-            handle_named_event("AnimNotify", n_name .. " " .. a_name, nil)
-        end
-
-        register_safe_hook("/Script/Engine.AnimNotify:Received_Notify", on_anim_notify)
-        register_safe_hook("/Script/Engine.AnimNotifyState:Received_NotifyBegin", on_anim_notify)
-
-        local footstep_notify_samples = 0
-        local function on_footstep_notify(self_notify, p1, p2)
-            local mesh = p1 and p1:get()
-            if mesh and is_player_mesh(mesh) then
-                emit_event("footstep", 0.22)
-                return
-            end
-            local mesh2 = p2 and p2:get()
-            if mesh2 and is_player_mesh(mesh2) then
-                emit_event("footstep", 0.22)
-                return
-            end
-            if footstep_notify_samples < 5 then
-                footstep_notify_samples = footstep_notify_samples + 1
-                print(string.format("%s [FootstepNotify sample] p1=%s p2=%s\n",
-                    MOD_NAME, tostring(mesh), tostring(mesh2)))
-            end
-        end
-        register_safe_hook("/Script/RebelAudio.AnimNotify_AudioFootstepTaggedBase:VFXFootsteps", on_footstep_notify)
-        register_safe_hook("/Script/RebelAudio.AnimNotify_AudioFootstepTaggedBase:GetPMFromLineTrace", on_footstep_notify)
-
-        -- 3. CommonUI native C++ button click/focus micro-ticks
-        register_safe_hook("/Script/CommonUI.CommonButtonBase:HandleButtonClicked", function()
-            emit_event("ui_click", 0.08)
-        end)
-
-        register_safe_hook("/Script/CommonUI.CommonButtonBase:HandleFocusReceived", function()
-            emit_event("ui_click", 0.08)
-        end)
-
-        -- 4. Engine.Character native C++ movement hooks (jump / land)
+        -- 2. Engine.Character native C++ movement hooks (jump)
+        -- (AnimNotify:Received_Notify, AnimNotifyState:Received_NotifyBegin, Character:OnLanded are FUNC_Native=0 BlueprintImplementableEvents; omitted for crash safety)
+        -- (CommonButtonBase:HandleButtonClicked/HandleFocusReceived high-churn UI hooks omitted for crash safety)
         register_safe_hook("/Script/Engine.Character:Jump", function(self_char)
             if not is_player_actor(self_char) then return end
             emit_event("jump_takeoff", 0.15)
-        end)
-
-        register_safe_hook("/Script/Engine.Character:OnLanded", function(self_char)
-            if not is_player_actor(self_char) then return end
-            emit_event("landing_light", 0.15)
         end)
 
         -- 5. Pause state (auto-relaxes L2/R2 adaptive triggers in menus)
@@ -604,11 +558,6 @@ ExecuteWithDelay(4000, function()
             emit_event("take_damage_light", 0.15)
         end)
 
-        register_safe_hook("/Script/DogwoodCombat.WoundContainerComponent:InflictWound", function(self_comp)
-            if not is_player_component(self_comp) then return end
-            emit_event("take_damage_heavy", 0.14)
-        end)
-
         register_safe_hook("/Script/DogwoodCombat.PlayerCombatComponent:OnCharacterDied", function(self_comp)
             if is_player_component(self_comp) then
                 emit_event("player_death", 0.50)
@@ -653,13 +602,9 @@ ExecuteWithDelay(4000, function()
             emit_event("focus_exit", 0.05)
         end
 
-        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnFocusModeStart", emit_focus_enter)
         register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:CallOnFocusModeStarted", emit_focus_enter)
-        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnFocusSphereStarted", emit_focus_enter)
-        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnFocusModeEnd", emit_focus_exit)
         register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:EndFocusMode", emit_focus_exit)
         register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:CallOnFocusModeEnded", emit_focus_exit)
-        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnFocusSphereEnded", emit_focus_exit)
         register_safe_hook("/Script/DogwoodCombat.CombatFocusComponent:OnFocusModeEntered", emit_focus_enter)
         register_safe_hook("/Script/DogwoodCombat.CombatFocusComponent:OnFocusModeExited", emit_focus_exit)
 
@@ -693,11 +638,6 @@ ExecuteWithDelay(4000, function()
         register_safe_hook("/Script/Dawnwalker.DWCharacterClawRideComponent:ExitClawRideGracefully", function(self_comp)
             if not is_player_component(self_comp) then return end
             emit_event("landing_light", 0.15)
-        end)
-
-        register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:OnClawRideStart", function(self_char)
-            if not is_player_actor(self_char) then return end
-            emit_event("claw_slide", 0.20)
         end)
 
         register_safe_hook("/Script/Dawnwalker.DawnwalkerPlayerCharacter:DealFallDamage", function(self_char)
