@@ -183,6 +183,12 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 
 ---
 
+## Credits & Attribution
+
+- PS5 DualSense controller illustration: <a href="https://www.vecteezy.com/vector-art/50576363-game-console-white">game-console-white Vectors by Vecteezy</a>
+
+---
+
 ## License
 
 [MIT](LICENSE)
